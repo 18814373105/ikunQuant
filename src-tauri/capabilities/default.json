@@ -1,1 +1,1 @@
-{"identifier":"desktop","windows":["main"],"permissions":["core:default"]}
+{"identifier":"desktop","windows":["main","tray-panel"],"permissions":["core:default"]}
