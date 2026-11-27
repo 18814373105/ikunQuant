@@ -1,0 +1,45 @@
+name: Native desktop packages
+on: [workflow_dispatch]
+jobs:
+  desktop:
+    strategy:
+      matrix:
+        include:
+          - os: macos-latest
+            bundles: app,dmg
+          - os: windows-latest
+            bundles: nsis
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12.21.0
+      - uses: dtolnay/rust-toolchain@stable
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm run build
+      - run: cargo test --locked --manifest-path server/Cargo.toml
+      - run: cargo test --locked --manifest-path src-tauri/Cargo.toml
+      - run: pnpm tauri build --bundles ${{ matrix.bundles }}
+      - if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $installer = Get-ChildItem src-tauri/target/release/bundle/nsis/*-setup.exe | Select-Object -First 1
+          $folder = Join-Path $env:RUNNER_TEMP 'portfolio-installed'
+          $setup = Start-Process -FilePath $installer.FullName -ArgumentList "/S /D=$folder" -Wait -PassThru
+          if ($setup.ExitCode -ne 0) { throw "NSIS installation failed: $($setup.ExitCode)" }
+          $app = Start-Process -FilePath (Join-Path $folder 'portfolio-desk.exe') -PassThru
+          try {
+            if (-not $app.WaitForInputIdle(30000) -or $app.HasExited) { throw 'App failed startup' }
+          } finally {
+            if (-not $app.HasExited) { Stop-Process -Id $app.Id }
+          }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desktop-${{ runner.os }}
+          path: |
+            src-tauri/target/release/bundle/dmg/*.dmg
+            src-tauri/target/release/bundle/nsis/*-setup.exe
