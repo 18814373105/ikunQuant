@@ -4,7 +4,7 @@ body,h1,h2 { margin:0 }
 .panel { height:100dvh; display:grid; grid-template-rows:48px 72px 35px minmax(0,1fr) 43px; border:1px solid #424a50; }
 header,.sectionTitle,.signal,button { display:flex; align-items:center }
 header,.sectionTitle { padding:0 15px; gap:9px }
-.glyph { width:19px; height:19px; background:#acd2ca; mask:url("../src-tauri/icons/tray-mac.png") center / contain no-repeat }
+.glyph { width:19px; height:19px; background:url("../src-tauri/icons/64x64.png") center / contain no-repeat }
 h1 { font-size:15px; font-weight:650 }
 .status { margin-left:auto; display:flex; gap:6px; align-items:center; font-size:11px; color:#b5bdc2 }
 .status i { width:6px; height:6px; border-radius:50%; background:#91989b }

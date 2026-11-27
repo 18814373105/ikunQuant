@@ -179,14 +179,9 @@ pub fn install(app: &tauri::App) -> Result<()> {
     let show = MenuItem::with_id(app, "show", "打开爱坤量化", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "退出爱坤量化", true, None::<&str>)?;
     let menu = Menu::with_items(app, &[&show, &quit])?;
-    let builder = TrayIconBuilder::with_id("research-desk");
-    #[cfg(target_os = "macos")]
-    let builder = builder
-        .icon(tauri::include_image!("icons/tray-mac.png"))
-        .icon_as_template(true);
-    #[cfg(not(target_os = "macos"))]
-    let builder = builder.icon(app.default_window_icon().context("缺少应用图标")?.clone());
-    let _tray = builder
+    let _tray = TrayIconBuilder::with_id("research-desk")
+        .icon(tauri::include_image!("icons/64x64.png"))
+        .tooltip("爱坤量化")
         .menu(&menu)
         .show_menu_on_left_click(false)
         .on_tray_icon_event(|tray, event| {
