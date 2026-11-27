@@ -77,11 +77,11 @@ function TrayPanel() {
         <div className="instrument"><strong>{cname(s.portfolio, s.code)}</strong>
           <small>{s.code} · {s.portfolio.name}</small></div>
         <span className="price" title="信号收盘价">{px(s.price)}</span>
-      </div>) : <div className="empty">{error ? "暂时无法读取监控，请打开研究台检查连接。" : !items ?
+      </div>) : <div className="empty">{error ? "暂时无法读取监控，请打开爱坤量化检查连接。" : !items ?
         "正在读取监控…" : !items.length ? "启用组合监控后，可在这里查看信号。" : pending ?
         "尚无今日已确认的买卖点" : "今日未触发买卖点"}</div>}
     </div>
-    <footer><button onClick={() => void native("show_workspace")}>打开研究台<span aria-hidden="true">↗</span></button></footer>
+    <footer><button onClick={() => void native("show_workspace")}>打开爱坤量化<span aria-hidden="true">↗</span></button></footer>
   </section>;
 }
 createRoot(document.getElementById("root")!).render(<TrayPanel />);

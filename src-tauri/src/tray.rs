@@ -176,8 +176,8 @@ pub fn install(app: &tauri::App) -> Result<()> {
     });
     #[cfg(target_os = "macos")]
     dismiss_on_menu_tracking(app.handle().clone());
-    let show = MenuItem::with_id(app, "show", "打开研究台", true, None::<&str>)?;
-    let quit = MenuItem::with_id(app, "quit", "退出研究台", true, None::<&str>)?;
+    let show = MenuItem::with_id(app, "show", "打开爱坤量化", true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, "quit", "退出爱坤量化", true, None::<&str>)?;
     let menu = Menu::with_items(app, &[&show, &quit])?;
     let builder = TrayIconBuilder::with_id("research-desk");
     #[cfg(target_os = "macos")]

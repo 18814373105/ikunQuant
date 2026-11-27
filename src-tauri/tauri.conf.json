@@ -1,6 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "锚序",
+  "productName": "爱坤量化",
   "version": "0.1.0",
   "identifier": "local.portfolio.researchdesk",
   "build": {
@@ -12,7 +12,7 @@
   "app": {
     "windows": [
       {
-        "title": "锚序",
+        "title": "爱坤量化",
         "width": 1340,
         "height": 840,
         "minWidth": 860,
