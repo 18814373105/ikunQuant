@@ -1,20 +1,13 @@
 use anyhow::{Context, Result};
-use std::{
-    sync::atomic::{AtomicU64, Ordering},
-    thread,
-    time::{Duration, Instant},
-};
 use tauri::{
     menu::{Menu, MenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
-    AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, Rect, WebviewUrl, WebviewWindow,
+    AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, Rect, WebviewUrl,
     WebviewWindowBuilder,
 };
 
 const WIDTH: f64 = 346.;
 const HEIGHT: f64 = 300.;
-#[derive(Default)]
-struct Hover(AtomicU64);
 
 #[derive(Clone, Copy)]
 struct Bounds {
@@ -22,14 +15,6 @@ struct Bounds {
     y: i32,
     w: i32,
     h: i32,
-}
-impl Bounds {
-    fn contains(self, p: PhysicalPosition<f64>) -> bool {
-        p.x >= f64::from(self.x)
-            && p.y >= f64::from(self.y)
-            && p.x < f64::from(self.x + self.w)
-            && p.y < f64::from(self.y + self.h)
-    }
 }
 fn place(icon: Bounds, area: Bounds, w: i32, h: i32, gap: i32) -> PhysicalPosition<i32> {
     let x = icon.x + (icon.w - w) / 2;
@@ -46,7 +31,6 @@ fn place(icon: Bounds, area: Bounds, w: i32, h: i32, gap: i32) -> PhysicalPositi
 }
 
 fn dismiss(app: &AppHandle) {
-    app.state::<Hover>().0.fetch_add(1, Ordering::SeqCst);
     if let Some(panel) = app.get_webview_window("tray-panel") {
         let _ = panel.hide();
         let _ = panel.emit("panel-visibility", false);
@@ -62,23 +46,14 @@ pub fn show_workspace(app: AppHandle) {
     }
 }
 
-fn cursor(panel: &WebviewWindow, scale: f64) -> tauri::Result<PhysicalPosition<f64>> {
-    let p = panel.cursor_position()?;
-    // On macOS the global cursor uses the primary display's scale; tray bounds use the tray display's.
-    #[cfg(target_os = "macos")]
-    if let Some(primary) = panel.primary_monitor()? {
-        return Ok(p
-            .to_logical::<f64>(primary.scale_factor())
-            .to_physical(scale));
-    }
-    let _ = scale;
-    Ok(p)
-}
-
-fn hover(app: AppHandle, rect: Rect, point: PhysicalPosition<f64>) -> Result<()> {
+fn toggle_panel(app: &AppHandle, rect: Rect, point: PhysicalPosition<f64>) -> Result<()> {
     let panel = app
         .get_webview_window("tray-panel")
         .context("托盘面板未就绪")?;
+    if panel.is_visible()? {
+        dismiss(app);
+        return Ok(());
+    }
     #[cfg(target_os = "macos")]
     let screen_point = app.cursor_position()?.to_logical::<f64>(
         app.primary_monitor()?
@@ -116,62 +91,16 @@ fn hover(app: AppHandle, rect: Rect, point: PhysicalPosition<f64>) -> Result<()>
         size.height as i32,
         (4. * scale).round() as i32,
     );
-    let generation = app.state::<Hover>().0.fetch_add(1, Ordering::SeqCst) + 1;
-    thread::spawn(move || {
-        let current = || app.state::<Hover>().0.load(Ordering::SeqCst) == generation;
-        thread::sleep(Duration::from_millis(180));
-        if !current() {
-            return;
-        }
-        // Re-entering the icon from the panel adopts the already-visible panel.
-        if !panel.is_visible().unwrap_or(false)
-            && !cursor(&panel, scale).is_ok_and(|p| icon.contains(p))
-        {
-            return;
-        }
-        let window = panel.clone();
-        let _ = app.run_on_main_thread(move || {
-            if window.state::<Hover>().0.load(Ordering::SeqCst) != generation {
-                return;
-            }
-            #[cfg(target_os = "macos")]
-            let pos = pos.to_logical::<f64>(scale);
-            if window.set_position(pos).is_ok()
-                && window
-                    .set_size(PhysicalSize::new(size.width, size.height))
-                    .is_ok()
-                && window.show().is_ok()
-            {
-                let _ = window.emit("panel-visibility", true);
-            }
-        });
-        let bounds = Bounds {
-            x: pos.x,
-            y: pos.y,
-            w: size.width as i32,
-            h: size.height as i32,
-        };
-        let mut last_inside = Instant::now();
-        while current() {
-            thread::sleep(Duration::from_millis(90));
-            if cursor(&panel, scale).is_ok_and(|p| icon.contains(p) || bounds.contains(p)) {
-                last_inside = Instant::now();
-            } else if last_inside.elapsed() >= Duration::from_millis(320) {
-                let window = panel.clone();
-                let _ = app.run_on_main_thread(move || {
-                    if window.state::<Hover>().0.load(Ordering::SeqCst) == generation {
-                        dismiss(window.app_handle());
-                    }
-                });
-                return;
-            }
-        }
-    });
+    #[cfg(target_os = "macos")]
+    let pos = pos.to_logical::<f64>(scale);
+    panel.set_position(pos)?;
+    panel.set_size(PhysicalSize::new(size.width, size.height))?;
+    panel.show()?;
+    panel.emit("panel-visibility", true)?;
     Ok(())
 }
 
 pub fn install(app: &tauri::App) -> Result<()> {
-    app.manage(Hover::default());
     WebviewWindowBuilder::new(app, "tray-panel", WebviewUrl::App("index.html".into()))
         .title("组合监控速览")
         .inner_size(WIDTH, HEIGHT)
@@ -203,16 +132,17 @@ pub fn install(app: &tauri::App) -> Result<()> {
         .on_tray_icon_event(|tray, event| {
             let app = tray.app_handle();
             match event {
-                TrayIconEvent::Enter { rect, position, .. } => {
-                    if let Err(e) = hover(app.clone(), rect, position) {
-                        eprintln!("托盘面板：{e}");
-                    }
-                }
                 TrayIconEvent::Click {
                     button: MouseButton::Left,
                     button_state: MouseButtonState::Up,
+                    rect,
+                    position,
                     ..
-                } => show_workspace(app.clone()),
+                } => {
+                    if let Err(e) = toggle_panel(app, rect, position) {
+                        eprintln!("托盘面板：{e}");
+                    }
+                }
                 TrayIconEvent::Click {
                     button: MouseButton::Right,
                     ..
