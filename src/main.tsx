@@ -2,6 +2,8 @@ import { useState, useEffect, useRef } from "react";
 import { createRoot } from "react-dom/client";
 import { invoke } from "./api";
 import { invoke as native } from "@tauri-apps/api/core";
+import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
+import { shanghaiDay, type SignalRequest } from "./monitorSignals";
 import { Connection } from "./Connection";
 import {
   type Portfolio,
@@ -33,6 +35,7 @@ type BacktestRequest = {
 };
 function App() {
   const [connectionOpen, setConnectionOpen] = useState(false);
+  const [signalRequest, setSignalRequest] = useState<SignalRequest>();
   const [syncError, setSyncError] = useState("");
   const announced = useRef<Set<string> | null>(null);
   const [page, P] = useState<Page>("home"),
@@ -81,9 +84,7 @@ function App() {
       invoke<Monitor[]>("overview"),
     ]);
     if (ticket !== refreshCount.current) return;
-    const today = new Intl.DateTimeFormat("sv-SE", {
-      timeZone: "Asia/Shanghai",
-    }).format(new Date());
+    const today = shanghaiDay.format(new Date());
     const seen = new Set<string>();
     for (const m of ms) {
       for (const e of m.events.filter((e) => e.day === today)) {
@@ -115,6 +116,20 @@ function App() {
     const sync = () => {
       void refresh().catch((e) => setSyncError(String(e)));
     };
+    const subscription = getCurrentWebviewWindow().listen<string | null>(
+      "show-today-signals",
+      ({ payload }) => {
+        serial.current++;
+        pendingRun.current = null;
+        P("home");
+        E("");
+        setSignalRequest((old) => ({
+          sequence: (old?.sequence ?? 0) + 1,
+          key: payload,
+        }));
+        sync();
+      },
+    );
     const syncVisible = () => {
       if (!document.hidden) sync();
     };
@@ -123,6 +138,7 @@ function App() {
     window.addEventListener("focus", syncVisible);
     document.addEventListener("visibilitychange", syncVisible);
     return () => {
+      void subscription.then((stop) => stop());
       window.clearInterval(timer);
       window.removeEventListener("focus", syncVisible);
       document.removeEventListener("visibilitychange", syncVisible);
@@ -299,6 +315,7 @@ function App() {
         )}
         <div className="homePage" hidden={page !== "home"}>
           <Dashboard
+            signalRequest={signalRequest}
             monitors={mon}
             loaded={loaded}
             spot={spot}

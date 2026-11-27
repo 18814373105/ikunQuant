@@ -1,0 +1,76 @@
+button.daySignalRow {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 46px;
+  padding: 6px 14px;
+  background: transparent;
+  color: #e4e6e5;
+  border: 0;
+  border-bottom: 1px solid #373c3e;
+  border-radius: 0;
+  text-align: left;
+  font: inherit;
+  cursor: pointer;
+}
+button.daySignalRow:hover {
+  background: #303537;
+}
+button.daySignalRow[aria-expanded="true"] {
+  background: #35342f;
+  box-shadow: inset 2px 0 #d6ae80;
+}
+.signalBadge {
+  flex: none;
+  font-size: 11px;
+  line-height: 20px;
+  padding: 0 6px;
+  border-radius: 3px;
+}
+.signalBadge.buy {
+  background: #513834;
+  color: #f0a19a;
+}
+.signalBadge.sell {
+  background: #2c413b;
+  color: #a0cdb7;
+}
+.signalInstrument {
+  flex: 1;
+  min-width: 0;
+}
+.signalInstrument strong,
+.signalInstrument small,
+.signalPrice small {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.signalInstrument strong {
+  font-size: 13px;
+  font-weight: 580;
+}
+.signalInstrument small,
+.signalPrice small {
+  font:
+    11px -apple-system,
+    BlinkMacSystemFont,
+    "Microsoft YaHei",
+    sans-serif;
+  color: #a1aaad;
+  margin-top: 2px;
+}
+.signalPrice {
+  flex: none;
+  text-align: right;
+  font:
+    13px Menlo,
+    Consolas,
+    monospace;
+  font-variant-numeric: tabular-nums;
+}
+.signalChevron {
+  color: #a6adaf;
+}

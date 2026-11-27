@@ -1,4 +1,10 @@
 import { useEffect, useState } from "react";
+import { TodaySignals } from "./TodaySignals";
+import {
+  shanghaiDay,
+  todaySignals,
+  type SignalRequest,
+} from "./monitorSignals";
 import { Desk } from "./Desk";
 import { Trace } from "./Trace";
 import { EquityReview } from "./EquityReview";
@@ -19,12 +25,14 @@ import {
 
 export function Dashboard({
   monitors,
+  signalRequest,
   loaded,
   spot,
   library,
   signal,
   ledger,
 }: {
+  signalRequest?: SignalRequest;
   monitors: Monitor[];
   loaded: boolean;
   spot: SpotFeed;
@@ -58,15 +66,8 @@ export function Dashboard({
       active = false;
     };
   }, [tab, selected]);
-  const signals = monitors
-    .flatMap((m) => m.events.map((e) => ({ p: m.portfolio, e })))
-    .sort((a, b) => b.e.day.localeCompare(a.e.day));
-  const day = new Intl.DateTimeFormat("sv-SE", {
-    timeZone: "Asia/Shanghai",
-  }).format(new Date(spot.now));
-  const today = signals.filter(
-    ({ e }) => e.day === day && ["买点成立", "卖点成立"].includes(e.kind),
-  );
+  const day = shanghaiDay.format(new Date(spot.now));
+  const today = todaySignals(monitors, day);
   const valued = monitors.filter((m) => m.summary);
   const value = valued.reduce((sum, m) => sum + m.summary!.value, 0);
   const capital = valued.reduce((sum, m) => sum + m.portfolio.capital, 0);
@@ -74,47 +75,15 @@ export function Dashboard({
   const account = selected?.summary;
   const inspector = (
     <>
-      <PanelHead title="今日信号">
-        <small>全部监控组合</small>
-      </PanelHead>
-      <div className="todaySignals">
-        {today.map(({ p, e }) => (
-          <section
-            className="signalItem"
-            key={[p.id, e.code, e.kind].join("/")}
-          >
-            <div>
-              <b className={"signalFlag " + eventSide(e.kind)}>
-                {e.kind.slice(0, 2)}
-              </b>
-              <strong>{cname(p, e.code)}</strong>
-            </div>
-            <small>
-              {e.code}　/　{p.name}
-            </small>
-            <dl className="propertyList">
-              <dt>信号收盘价</dt>
-              <dd>{px(e.price)}</dd>
-              <dt>{e.kind === "买点成立" ? "可买入日" : "信号确认"}</dt>
-              <dd>{e.kind === "买点成立" ? "下一交易日" : "当日收盘"}</dd>
-            </dl>
-            <details>
-              <summary>查看触发依据</summary>
-              <p>{reason(e.why)}</p>
-              <button onClick={() => signal(p.id, e)}>查看信号日 K 线</button>
-            </details>
-          </section>
-        ))}
-        {!today.length && (
-          <p className="empty">
-            {!loaded
-              ? "正在读取收盘信号…"
-              : monitors.some((m) => m.error || m.asof !== day)
-                ? "暂无今日已确认信号"
-                : "今日未触发买卖点"}
-          </p>
-        )}
-      </div>
+      <TodaySignals
+        key={signalRequest?.sequence ?? 0}
+        monitors={monitors}
+        signals={today}
+        day={day}
+        loaded={loaded}
+        request={signalRequest}
+        showChart={signal}
+      />
       <PanelHead title={selected?.portfolio.name ?? "组合详情"}>
         <button
           disabled={!selected}
@@ -192,13 +161,14 @@ export function Dashboard({
   return (
     <Desk
       page="home"
+      revealRequest={signalRequest?.sequence}
       context={
         <>
           监控 {monitors.length} 个组合　/　
           <span className="buy">
-            买点 {today.filter((s) => s.e.kind === "买点成立").length}
+            买点 {today.filter((s) => s.event.kind === "买点成立").length}
           </span>
-          　卖点 {today.filter((s) => s.e.kind === "卖点成立").length}
+          　卖点 {today.filter((s) => s.event.kind === "卖点成立").length}
         </>
       }
       inspector={inspector}
@@ -248,7 +218,13 @@ export function Dashboard({
                 }}
               >
                 <td>{p.name}</td>
-                <td title={m.error ?? m.asof ?? "等待收盘"}>
+                <td
+                  title={m.error ?? m.asof ?? "等待收盘"}
+                  className={!m.error && m.summary ? "healthyText" : undefined}
+                >
+                  {!m.error && m.summary && (
+                    <i aria-hidden="true" className="monitorDot" />
+                  )}
                   {m.error ? "待核对" : m.summary ? "已启用" : "待收盘"}
                 </td>
                 <td>{m.days} 天</td>

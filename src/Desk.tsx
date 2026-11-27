@@ -1,4 +1,4 @@
-import { useRef, useState, type ReactNode } from "react";
+import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 
 export type Workspace = "home" | "library" | "research";
 export const workspaceNames = {
@@ -27,14 +27,19 @@ export function Desk({
   actions,
   children,
   inspector,
+  revealRequest,
 }: {
   page: Workspace;
   context: ReactNode;
   actions?: ReactNode;
   children: ReactNode;
   inspector: ReactNode;
+  revealRequest?: number;
 }) {
   const [open, setOpen] = useState(true);
+  useLayoutEffect(() => {
+    if (revealRequest !== undefined) setOpen(true);
+  }, [revealRequest]);
   const [width, setWidth] = useState<number>();
   const split = useRef<HTMLDivElement>(null);
   const side = useRef<HTMLElement>(null);

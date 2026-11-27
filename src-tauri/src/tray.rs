@@ -6,8 +6,8 @@ use tauri::{
     WebviewWindowBuilder,
 };
 
-const WIDTH: f64 = 346.;
-const HEIGHT: f64 = 300.;
+const WIDTH: f64 = 380.;
+const HEIGHT: f64 = 408.;
 
 #[derive(Clone, Copy)]
 struct Bounds {
@@ -64,13 +64,16 @@ fn dismiss(app: &AppHandle) {
     }
 }
 #[tauri::command]
-pub fn show_workspace(app: AppHandle) {
+pub fn show_workspace(app: AppHandle, signal_key: Option<String>) -> tauri::Result<()> {
+    let main = app
+        .get_webview_window("main")
+        .ok_or(tauri::Error::WindowNotFound)?;
+    main.unminimize()?;
+    main.show()?;
+    main.set_focus()?;
+    app.emit_to("main", "show-today-signals", signal_key)?;
     dismiss(&app);
-    if let Some(main) = app.get_webview_window("main") {
-        let _ = main.unminimize();
-        let _ = main.show();
-        let _ = main.set_focus();
-    }
+    Ok(())
 }
 
 fn toggle_panel(app: &AppHandle, rect: Rect, point: PhysicalPosition<f64>) -> Result<()> {
@@ -206,7 +209,11 @@ pub fn install(app: &tauri::App) -> Result<()> {
             }
         })
         .on_menu_event(|app, e| match e.id.as_ref() {
-            "show" => show_workspace(app.clone()),
+            "show" => {
+                if let Err(e) = show_workspace(app.clone(), None) {
+                    eprintln!("打开工作台：{e}");
+                }
+            }
             "quit" => app.exit(0),
             _ => (),
         })
@@ -238,8 +245,8 @@ mod tests {
             h: 876,
         };
         assert_eq!(
-            place(icon, area, 346, 300, 4),
-            PhysicalPosition::new(-346, 28)
+            place(icon, area, WIDTH as i32, HEIGHT as i32, 4),
+            PhysicalPosition::new(-380, 28)
         );
         let area = Bounds {
             x: 0,
@@ -254,8 +261,8 @@ mod tests {
             h: 32,
         };
         assert_eq!(
-            place(icon, area, 346, 300, 4),
-            PhysicalPosition::new(1574, 736)
+            place(icon, area, WIDTH as i32, HEIGHT as i32, 4),
+            PhysicalPosition::new(1540, 628)
         );
     }
 }

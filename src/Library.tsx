@@ -307,13 +307,25 @@ export function Library({
               }
             >
               <td>
-                <span
-                  className={"groupIcon group" + (i % 3)}
-                  aria-hidden="true"
-                >
-                  {["▱", "▦", "⊞"][i % 3]}
+                <span className="portfolioLabel">
+                  <span
+                    className={"groupIcon group" + (i % 3)}
+                    aria-hidden="true"
+                  >
+                    <svg viewBox="0 0 24 24">
+                      <path
+                        d={
+                          [
+                            "m3 9 9-5 9 5-9 5z M3 13l9 5 9-5 M5 17l7 4 7-4",
+                            "M6 6h12v12H6z M9 9h6v6H9z M9 3v3m6-3v3m-6 12v3m6-3v3M3 9h3m12 0h3M3 15h3m12 0h3",
+                            "M3 4h8v7H3z M14 4h7v7h-7z M3 14h8v6H3z M14 14h7v6h-7z",
+                          ][i % 3]
+                        }
+                      />
+                    </svg>
+                  </span>
+                  {a.name}
                 </span>
-                {a.name}
               </td>
               <td className={a.started ? "healthyText" : ""}>
                 {a.started ? "模拟监控" : "研究中"}
@@ -328,7 +340,9 @@ export function Library({
         {!p && <p className="empty">{loaded ? "暂无组合" : "正在读取组合…"}</p>}
       </div>
       <div className="memberTitle">
-        <h3>{p?.name ?? "组合"}　/　成分标的</h3>
+        <h3>
+          {p?.name ?? "组合"} <span>/</span> 成分标的
+        </h3>
         <small>
           {query ? rows.length + " / " : ""}
           {p?.members.length ?? 0} 只

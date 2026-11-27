@@ -109,6 +109,7 @@
   border-bottom: 1px solid var(--sep);
 }
 .deskTools h1 {
+  font-weight: 620;
   font-size: 16px;
   white-space: nowrap;
 }
@@ -182,7 +183,9 @@
 }
 .desk .panelHead h3,
 .desk .spread h3 {
+  margin: 0;
   font-size: 12px;
+  font-weight: 620;
 }
 .desk .panelHead h3:before,
 .desk .spread h3:before {
@@ -218,6 +221,49 @@
 .desk .sheet th:first-child {
   padding-left: 15px;
 }
+
+.desk .sheet tr[tabindex]:not(.sel):hover {
+  background: #2c3135;
+}
+.desk .sheet tr[tabindex].sel {
+  background: #323232;
+  box-shadow: none;
+}
+.desk .sheet tr[tabindex].sel td:first-child {
+  box-shadow: inset 3px 0 #dda263;
+}
+.desk .sheet tr[tabindex]:focus-visible {
+  outline: 2px solid #edb474;
+  outline-offset: -2px;
+}
+.desk .sheet th {
+  background: #202427;
+  color: #a2a8ae;
+  font-weight: 450;
+  padding-block: 7px;
+}
+.desk .sheet th,
+.desk .sheet td {
+  border-bottom-color: #303538;
+}
+.desk .sheet th:last-child,
+.desk .sheet td:last-child {
+  padding-right: 15px;
+}
+.monitorTable .sheet td {
+  padding-block: 10px;
+}
+.desk-library .catalogRail .sheet td {
+  padding-block: 8px;
+}
+.monitorDot {
+  display: inline-block;
+  width: 5px;
+  height: 5px;
+  margin: 0 5px 1px 0;
+  background: #83bb9d;
+  border-radius: 50%;
+}
 .desk .sheet tr.total {
   background: #25292d;
 }
@@ -240,32 +286,66 @@
 .deskRight .sheet tr {
   background: transparent;
 }
-.todaySignals {
-  min-height: 125px;
-  max-height: 45%;
-  overflow: auto;
-  border-bottom: 4px solid #111416;
+
+.dayScope {
+  display: flex;
+  gap: 7px;
+  margin-left: auto;
+  min-width: 0;
 }
-.signalItem {
-  padding: 16px;
+.dayScope select {
+  max-width: 130px;
+  min-width: 0;
+}
+.dayFilters,
+.dayRange {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  padding: 5px 10px;
   border-bottom: 1px solid var(--sep);
 }
-.signalItem strong {
-  font-size: 15px;
-}
-.signalItem > small {
-  display: block;
-  margin: 5px 0 14px;
-}
-.signalFlag {
-  display: inline-block;
-  border: 1px solid currentColor;
+.dayFilters button {
+  padding: 3px 7px;
+  border: 0;
   border-radius: 3px;
-  padding: 2px 6px;
-  margin-right: 8px;
-  font-size: 11px;
+  background: transparent;
+  color: var(--muted);
+  white-space: nowrap;
 }
-.signalItem summary,
+.dayFilters button[aria-pressed="true"] {
+  background: #40392f;
+  color: #e9c397;
+}
+.dayFilters small {
+  margin-left: auto;
+  text-align: right;
+}
+.todaySignals {
+  height: 45%;
+  min-height: 95px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+}
+.dayRange {
+  justify-content: space-between;
+  color: var(--muted);
+  background: #24292b;
+  font-size: 10px;
+}
+.signalReason {
+  padding: 8px 14px 10px 55px;
+  background: #282b29;
+  border-bottom: 1px solid var(--sep);
+  font-size: 12px;
+}
+.signalReason p {
+  margin: 2px 0 6px;
+}
+.signalReason button {
+  color: #dfba8c;
+}
 .deskExtra summary,
 .equityMore > summary,
 .reportStats > summary {
@@ -393,9 +473,25 @@
 .memberTitle {
   background: #292d30;
   padding: 6px 15px;
-  min-height: 40px;
+  min-height: 42px;
   border-bottom: 1px solid var(--sep);
   flex: none;
+}
+.memberTitle h3 {
+  font-size: 13px;
+  font-weight: 590;
+  white-space: nowrap;
+}
+.memberTitle h3 span {
+  color: #757f84;
+  margin: 0 5px;
+  font-weight: 400;
+}
+.portfolioLabel {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-weight: 590;
 }
 .memberTitle input {
   margin-left: auto;
@@ -420,13 +516,21 @@
 .groupIcon {
   display: inline-grid;
   place-items: center;
-  width: 23px;
-  height: 23px;
-  margin-right: 9px;
+  width: 25px;
+  height: 25px;
   border-radius: 3px;
   color: #e4b780;
   background: #43382e;
   font-size: 16px;
+}
+.groupIcon svg {
+  width: 17px;
+  height: 17px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.6;
+  stroke-linejoin: round;
+  stroke-linecap: round;
 }
 .group1 {
   color: #9fb3ca;
@@ -442,12 +546,12 @@
 .breadth {
   display: flex;
   justify-content: flex-end;
-  gap: 9px;
+  gap: 10px;
   align-items: center;
 }
 .breadth > span {
   display: flex;
-  width: 82px;
+  width: 96px;
   height: 4px;
   gap: 1px;
 }
@@ -461,7 +565,7 @@
   background: #6ea591;
 }
 .breadth small {
-  min-width: 70px;
+  min-width: 78px;
 }
 .quoteTop,
 .propHeading,

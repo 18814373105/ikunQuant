@@ -148,7 +148,7 @@ export function EquityReview({
   const selected = points[hover ?? i];
   const involved = useMemo(
     () =>
-      "trades" in r
+      "bars" in r
         ? r.trades
             .filter(
               (t) =>

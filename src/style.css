@@ -1100,9 +1100,6 @@ main[data-view="signal"] article {
 .btDesk .fillLedger .sheet {
   margin: 0;
 }
-#memberTable tr[aria-selected]:focus-visible {
-  outline: 1px solid var(--hot);
-}
 .researchchart .hint {
   margin-top: 4px;
 }

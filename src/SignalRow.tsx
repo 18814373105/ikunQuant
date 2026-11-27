@@ -1,0 +1,42 @@
+import { cname, eventSide, px } from "./types";
+import type { DaySignal } from "./monitorSignals";
+import "./signalRow.css";
+
+export function SignalRow({
+  signal,
+  expanded,
+  onClick,
+}: {
+  signal: DaySignal;
+  expanded?: boolean;
+  onClick: () => void;
+}) {
+  const { event, portfolio } = signal;
+  return (
+    <button
+      type="button"
+      className="daySignalRow"
+      aria-expanded={expanded}
+      onClick={onClick}
+    >
+      <b className={"signalBadge " + eventSide(event.kind)}>
+        {event.kind.slice(0, 2)}
+      </b>
+      <span className="signalInstrument">
+        <strong>{cname(portfolio, event.code)}</strong>
+        <small>
+          {event.code} · {portfolio.name}
+        </small>
+      </span>
+      <span className="signalPrice">
+        {px(event.price)}
+        {expanded === undefined && <small>信号收盘价</small>}
+      </span>
+      {expanded !== undefined && (
+        <span className="signalChevron" aria-hidden="true">
+          {expanded ? "⌄" : "›"}
+        </span>
+      )}
+    </button>
+  );
+}
