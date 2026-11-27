@@ -416,55 +416,150 @@
   flex: 1;
   min-height: 240px;
 }
-.emptyPlot {
-  position: relative;
-  display: grid;
-  place-items: center;
-  flex: 1;
-  margin: 14px 18px 20px;
-  padding: 20px;
-  text-align: center;
-  isolation: isolate;
+
+.monitorEquity {
+  min-height: 270px;
 }
-.emptyPlot::before {
-  content: "";
-  position: absolute;
-  inset: 0;
-  z-index: -1;
+.monitorMetrics {
+  margin: 0;
+  display: grid;
+  grid-template-columns: 1.3fr 1fr 1fr;
+  gap: 12px;
+  padding: 18px 19px 0;
+}
+.monitorMetrics dt,
+.monitorLegend,
+.monitorDates {
+  font-size: 11px;
+  color: var(--muted);
+}
+.monitorMetrics dd {
+  margin: 4px 0 0;
+  font:
+    550 clamp(14px, 1.4vw, 19px) / 25px Menlo,
+    Consolas,
+    monospace;
+}
+.monitorPlot {
+  position: relative;
+  flex: 1;
+  min-height: 102px;
+  margin: 16px 20px 0;
+  border-bottom: 1px solid #394043;
   background: repeating-linear-gradient(
     to bottom,
-    transparent 0 calc(25% - 1px),
-    #32383b calc(25% - 1px) 25%
-  );
-  mask-image: linear-gradient(
-    90deg,
-    transparent,
-    black 17%,
-    black 83%,
-    transparent
+    #30363870 0 1px,
+    transparent 1px 25%
   );
 }
-.emptyPlotCaption {
-  max-width: 32em;
-  padding: 12px 18px;
+.monitorPlot[tabindex] {
+  cursor: crosshair;
+}
+.capitalGuide {
+  position: absolute;
+  left: 0;
+  right: 0;
+  border-top: 1px dashed #626c7180;
+}
+.capitalGuide span {
+  position: absolute;
+  right: 0;
+  bottom: 4px;
+  font-size: 10px;
+  color: #9ca5a9;
+  background: var(--pane);
+  padding-left: 5px;
+}
+.monitorCurve {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+.monitorCurve polyline {
+  fill: none;
+  stroke: #dfb47f;
+  stroke-width: 2;
+  vector-effect: non-scaling-stroke;
+}
+.equityCaption {
+  position: absolute;
+  left: 8%;
+  max-width: 83%;
+  display: grid;
+  gap: 4px;
+  transform: translateY(calc(-100% - 18px));
+}
+.equityCaption::after {
+  content: "";
+  width: 1px;
+  height: 12px;
+  background: #747e82;
+  position: absolute;
+  top: calc(100% + 3px);
+}
+.equityCaption.below {
+  transform: translateY(16px);
+}
+.equityCaption.below::after {
+  top: auto;
+  bottom: calc(100% + 3px);
+}
+.equityCaption strong {
+  font-size: 14px;
+  font-weight: 590;
+}
+.monitorPoint {
+  position: absolute;
+  width: 7px;
+  height: 7px;
+  transform: translate(-50%, -50%);
+  border-radius: 50%;
+  border: 1px solid #899295;
   background: var(--pane);
 }
-.emptyPlotCaption::before {
-  content: "";
-  display: block;
-  margin: 0 auto 12px;
-  width: 24px;
-  height: 2px;
-  background: #b9936a;
+.monitorPoint.confirmed {
+  width: 9px;
+  height: 9px;
+  background: #deaf78;
+  box-shadow: 0 0 0 4px #484036;
+  border-color: #f2cb9f;
 }
-.emptyPlotCaption strong {
-  font-size: 14px;
-  font-weight: 550;
+.monitorLegend,
+.monitorDates {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 26px;
+  padding: 4px 20px;
+  flex: none;
 }
-.emptyPlotCaption p {
-  margin: 6px 0 0;
-  font-size: 12px;
-  color: var(--muted);
+.monitorDates {
+  height: 31px;
+  background: #22272a;
+  border-top: 1px solid var(--sep);
+  padding-inline: 15px;
+}
+.monitorLegend i,
+.monitorLegend b {
+  display: inline-block;
+  vertical-align: middle;
+  margin-right: 6px;
+}
+.monitorLegend i {
+  width: 18px;
+  border-top: 1px dashed #8d969b;
+}
+.monitorLegend b {
+  width: 6px;
+  height: 6px;
+  margin-left: 12px;
+  border-radius: 50%;
+  background: #deaf78;
+}
+.monitorLegend span:last-child {
+  font-variant-numeric: tabular-nums;
 }
 .firstEquityPoint circle {
   fill: none;

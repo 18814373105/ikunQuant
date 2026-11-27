@@ -1,15 +1,24 @@
-import { useState, useMemo, useEffect, useRef, useId } from "react";
+import {
+  useState,
+  useMemo,
+  useEffect,
+  useRef,
+  useId,
+  type ReactNode,
+} from "react";
 import { type Report, type Trade, money, cname, color } from "./types";
 import { invoke } from "./api";
 import { PanelHead, signed } from "./Sheets";
 export function EquityReview({
   r,
   trade,
+  extraAction,
   onTrade,
   title = "回测权益走势",
 }: {
   r: Report | Pick<Report, "equity" | "portfolio">;
   title?: string;
+  extraAction?: ReactNode;
   trade?: Trade;
   onTrade?: (t: Trade) => void;
 }) {
@@ -185,6 +194,7 @@ export function EquityReview({
     <section className="panel researchchart">
       <PanelHead title={title}>
         <div className="equityTools">
+          {extraAction}
           <select
             aria-label="对比指数"
             value={symbol}

@@ -7,7 +7,7 @@ import {
 } from "./monitorSignals";
 import { Desk } from "./Desk";
 import { Trace } from "./Trace";
-import { EquityReview } from "./EquityReview";
+import { MonitorEquity } from "./MonitorEquity";
 import { invoke } from "./api";
 import { type SpotFeed, SpotPrice } from "./spotQuotes";
 import { PanelHead, Sheet, signed } from "./Sheets";
@@ -22,47 +22,6 @@ import {
   px,
   eventSide,
 } from "./types";
-
-function EquityPlaceholder({
-  monitor,
-  loaded,
-  disconnected,
-}: {
-  monitor?: Monitor;
-  loaded: boolean;
-  disconnected: boolean;
-}) {
-  let heading = "等待首个收盘记录";
-  let detail = "本轮监控完成首次收盘检查后，这里会显示组合权益。";
-  if (disconnected) {
-    heading = "暂时无法更新权益";
-    detail = "连接共享服务后，工作台会自动读取记录。";
-  } else if (!loaded) {
-    heading = "正在读取权益记录";
-    detail = "";
-  } else if (!monitor) {
-    heading = "暂无监控组合";
-    detail = "在「组合」中开启监控后，可在这里跟踪权益。";
-  } else if (monitor.error) {
-    heading = "收盘检查待核对";
-    detail = "检查详情见右侧组合面板，完成检查后会更新权益。";
-  }
-  return (
-    <section className="panel researchchart equityPlaceholder">
-      <PanelHead
-        title={
-          monitor ? monitor.portfolio.name + "　·　权益走势" : "组合权益走势"
-        }
-      />
-      <div className="emptyPlot" role="status">
-        <div className="emptyPlotCaption">
-          <strong>{heading}</strong>
-          {detail && <p>{detail}</p>}
-        </div>
-      </div>
-    </section>
-  );
-}
 
 export function Dashboard({
   monitors,
@@ -311,25 +270,12 @@ export function Dashboard({
           </p>
         )}
       </div>
-      {selected?.equity.length ? (
-        <EquityReview
-          key={
-            selected.portfolio.id +
-            "/" +
-            selected.portfolio.started +
-            "/" +
-            selected.asof
-          }
-          r={selected}
-          title={selected.portfolio.name + "　·　权益走势"}
-        />
-      ) : (
-        <EquityPlaceholder
-          monitor={selected}
-          loaded={loaded}
-          disconnected={disconnected}
-        />
-      )}
+      <MonitorEquity
+        key={selected?.portfolio.id + "/" + selected?.portfolio.started}
+        monitor={selected}
+        loaded={loaded}
+        disconnected={disconnected}
+      />
     </Desk>
   );
 }
