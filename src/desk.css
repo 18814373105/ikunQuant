@@ -173,22 +173,19 @@
 .splitter:focus-visible {
   background: #a88861;
 }
-.desk .panelHead,
-.desk .spread {
+.desk .panelHead {
   height: 36px;
   min-height: 36px;
   padding: 0 15px;
   background: var(--bar);
   border-bottom: 1px solid var(--sep);
 }
-.desk .panelHead h3,
-.desk .spread h3 {
+.desk .panelHead h3 {
   margin: 0;
   font-size: 12px;
   font-weight: 620;
 }
-.desk .panelHead h3:before,
-.desk .spread h3:before {
+.desk .panelHead h3:before {
   content: "";
   display: inline-block;
   width: 3px;
@@ -487,10 +484,7 @@
   margin: 0 5px;
   font-weight: 400;
 }
-.portfolioLabel {
-  display: flex;
-  align-items: center;
-  gap: 10px;
+.catalogRail td:first-child {
   font-weight: 590;
 }
 .memberTitle input {
@@ -512,33 +506,6 @@
 }
 .desk-library .sheet td {
   padding-block: 6px;
-}
-.groupIcon {
-  display: inline-grid;
-  place-items: center;
-  width: 25px;
-  height: 25px;
-  border-radius: 3px;
-  color: #e4b780;
-  background: #43382e;
-  font-size: 16px;
-}
-.groupIcon svg {
-  width: 17px;
-  height: 17px;
-  fill: none;
-  stroke: currentColor;
-  stroke-width: 1.6;
-  stroke-linejoin: round;
-  stroke-linecap: round;
-}
-.group1 {
-  color: #9fb3ca;
-  background: #2e3740;
-}
-.group2 {
-  color: #a9b7ab;
-  background: #353c37;
 }
 .healthyText {
   color: #8ac4a5;
@@ -644,13 +611,6 @@
   flex: 0 1 32%;
   min-height: 100px !important;
 }
-.performance h3,
-.fillLedger .panelHead,
-.tradeTitle {
-  padding: 9px 15px;
-  background: var(--bar);
-  border-bottom: 1px solid var(--sep);
-}
 .reportStats {
   padding: 6px 12px;
 }
@@ -659,13 +619,9 @@
   overflow: auto;
   flex: none;
 }
-.tradeTitle,
 .tradeStrip,
 .chartHead {
   flex: none;
-}
-.tradeTitle {
-  height: 36px;
 }
 .tradeStrip,
 .chartHead {

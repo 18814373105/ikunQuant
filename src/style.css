@@ -942,7 +942,6 @@ main[data-view="signal"] article {
   flex-direction: column;
 }
 
-.tradeTitle,
 .tradeStrip,
 .tradeNav,
 .chartHead,
@@ -952,21 +951,9 @@ main[data-view="signal"] article {
   align-items: center;
   gap: 8px;
 }
-.tradeTitle,
 .tradeStrip,
 .chartHead {
   justify-content: space-between;
-}
-.tradeTitle {
-  padding: 9px 12px;
-  background: #252b31;
-  border-bottom: 1px solid var(--sep);
-}
-.tradeTitle b {
-  font-size: 16px;
-}
-.tradeTitle small {
-  margin-left: 7px;
 }
 .tradeStrip {
   padding: 7px 12px;
@@ -1078,9 +1065,6 @@ main[data-view="signal"] article {
   margin-right: 5px;
 }
 @media (max-width: 1050px) {
-  .tradeTitle > small {
-    display: none;
-  }
   .tradeStrip {
     flex-wrap: wrap;
   }

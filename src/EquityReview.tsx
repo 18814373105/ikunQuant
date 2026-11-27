@@ -1,7 +1,7 @@
 import { useState, useMemo, useEffect, useRef, useId } from "react";
 import { type Report, type Trade, money, cname, color } from "./types";
 import { invoke } from "./api";
-import { signed } from "./Sheets";
+import { PanelHead, signed } from "./Sheets";
 export function EquityReview({
   r,
   trade,
@@ -182,8 +182,7 @@ export function EquityReview({
   };
   return (
     <section className="panel researchchart">
-      <div className="spread">
-        <h3>{title}</h3>
+      <PanelHead title={title}>
         <div className="equityTools">
           <select
             aria-label="对比指数"
@@ -209,7 +208,7 @@ export function EquityReview({
             ))}
           </div>
         </div>
-      </div>
+      </PanelHead>
       <div className="comparisonMetrics">
         <div>
           <small className="strategyKey">{r.portfolio.name}</small>

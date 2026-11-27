@@ -208,13 +208,9 @@ export function TradeReview({
   };
   return (
     <>
-      <div className="tradeTitle">
-        <div>
-          <b>{name}</b>
-          <small>{code}</small>
-        </div>
-        <small>{portfolio.name}　/　成交复盘</small>
-      </div>
+      <PanelHead title={[name, code].filter(Boolean).join("　")}>
+        <small>日 K · 成交复盘</small>
+      </PanelHead>
       <div className="tradeStrip">
         <div className="fillResult">
           <small>
@@ -243,8 +239,8 @@ export function TradeReview({
         </div>
       </div>
       <section className="tradeCanvas">
-        <div className="chartHead">
-          <h3 title="双指捏合缩放 · 横滑平移 · Ctrl 加滚轮缩放">日 K 线</h3>
+        <div className="chartHead" role="group" aria-label="日 K 线视图">
+          <small title="双指捏合缩放 · 横滑平移 · Ctrl 加滚轮缩放">日 K 线</small>
           <div>
             <button
               disabled={!bars.length}

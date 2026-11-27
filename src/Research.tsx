@@ -3,7 +3,7 @@ import { Desk } from "./Desk";
 import { Modal } from "./Modal";
 import { EquityReview } from "./EquityReview";
 import { TradeReview } from "./TradeReview";
-import { Sheet, stepping } from "./Sheets";
+import { PanelHead, Sheet, stepping } from "./Sheets";
 import {
   color,
   filterNames,
@@ -230,7 +230,7 @@ export function Research({
             />
           ) : (
             <section className="panel researchchart">
-              <h3>策略权益走势</h3>
+              <PanelHead title="回测权益走势" />
               <p className="empty">
                 {loading
                   ? "正在读取回测快照…"
@@ -241,7 +241,7 @@ export function Research({
             </section>
           )}
           <section className="panel performance">
-            <h3>个股表现</h3>
+            <PanelHead title="个股表现"><small>{list.length} 只标的</small></PanelHead>
             <Sheet
               label="个股表现"
               columns={[
