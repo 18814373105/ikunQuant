@@ -30,6 +30,33 @@ fn place(icon: Bounds, area: Bounds, w: i32, h: i32, gap: i32) -> PhysicalPositi
     )
 }
 
+// Clicking the icon can blur the panel before the tray receives the button-up event.
+fn cursor_over_tray(app: &AppHandle) -> bool {
+    let Some(tray) = app.tray_by_id("research-desk") else {
+        return false;
+    };
+    let (Ok(Some(rect)), Ok(cursor)) = (tray.rect(), app.cursor_position()) else {
+        return false;
+    };
+    #[cfg(target_os = "macos")]
+    let cursor = {
+        let Ok(Some(primary)) = app.primary_monitor() else {
+            return false;
+        };
+        let point = cursor.to_logical::<f64>(primary.scale_factor());
+        let Ok(Some(screen)) = app.monitor_from_point(point.x, point.y) else {
+            return false;
+        };
+        point.to_physical::<f64>(screen.scale_factor())
+    };
+    let pos = rect.position.to_physical::<f64>(1.);
+    let size = rect.size.to_physical::<f64>(1.);
+    cursor.x >= pos.x
+        && cursor.x < pos.x + size.width
+        && cursor.y >= pos.y
+        && cursor.y < pos.y + size.height
+}
+
 fn dismiss(app: &AppHandle) {
     if let Some(panel) = app.get_webview_window("tray-panel") {
         let _ = panel.hide();
@@ -96,17 +123,42 @@ fn toggle_panel(app: &AppHandle, rect: Rect, point: PhysicalPosition<f64>) -> Re
     panel.set_position(pos)?;
     panel.set_size(PhysicalSize::new(size.width, size.height))?;
     panel.show()?;
+    panel.set_focus()?;
     panel.emit("panel-visibility", true)?;
     Ok(())
 }
 
+// The macOS menu bar tracks clicks without taking focus from the key window.
+#[cfg(target_os = "macos")]
+fn dismiss_on_menu_tracking(app: AppHandle) {
+    use block2::RcBlock;
+    use objc2_app_kit::NSMenuDidBeginTrackingNotification;
+    use objc2_foundation::{NSNotificationCenter, NSOperationQueue};
+    let close = RcBlock::new(move |_| {
+        if let Some(panel) = app.get_webview_window("tray-panel") {
+            if panel.is_visible().unwrap_or(false) && !cursor_over_tray(&app) {
+                dismiss(&app);
+            }
+        }
+    });
+    // AppKit posts this on the main queue. The center owns the observer for the app's lifetime.
+    unsafe {
+        let _observer = NSNotificationCenter::defaultCenter()
+            .addObserverForName_object_queue_usingBlock(
+                Some(NSMenuDidBeginTrackingNotification),
+                None,
+                Some(&NSOperationQueue::mainQueue()),
+                &close,
+            );
+    }
+}
+
 pub fn install(app: &tauri::App) -> Result<()> {
-    WebviewWindowBuilder::new(app, "tray-panel", WebviewUrl::App("index.html".into()))
+    let panel = WebviewWindowBuilder::new(app, "tray-panel", WebviewUrl::App("index.html".into()))
         .title("组合监控速览")
         .inner_size(WIDTH, HEIGHT)
         .visible(false)
         .focused(false)
-        .focusable(false)
         .decorations(false)
         .resizable(false)
         .always_on_top(true)
@@ -116,6 +168,14 @@ pub fn install(app: &tauri::App) -> Result<()> {
         .shadow(true)
         .background_color(tauri::webview::Color(26, 30, 34, 255))
         .build()?;
+    let handle = app.handle().clone();
+    panel.on_window_event(move |event| {
+        if matches!(event, tauri::WindowEvent::Focused(false)) && !cursor_over_tray(&handle) {
+            dismiss(&handle);
+        }
+    });
+    #[cfg(target_os = "macos")]
+    dismiss_on_menu_tracking(app.handle().clone());
     let show = MenuItem::with_id(app, "show", "打开研究台", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "退出研究台", true, None::<&str>)?;
     let menu = Menu::with_items(app, &[&show, &quit])?;

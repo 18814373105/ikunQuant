@@ -226,7 +226,7 @@ function App() {
   return (
     <>
       <header>
-        <b className="brand">策略组合研究台</b>
+        <b className="brand">锚序</b>
         <nav>
           <button
             className={homeTab ? "active" : ""}
