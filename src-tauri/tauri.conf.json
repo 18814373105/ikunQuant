@@ -12,7 +12,8 @@
   "app": {
     "windows": [
       {
-        "title": "爱坤量化",
+        "title": "",
+        "hiddenTitle": true,
         "width": 1340,
         "height": 840,
         "minWidth": 860,

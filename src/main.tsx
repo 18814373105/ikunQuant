@@ -226,7 +226,6 @@ function App() {
   return (
     <>
       <header>
-        <b className="brand">爱坤量化</b>
         <nav>
           <button
             className={homeTab ? "active" : ""}

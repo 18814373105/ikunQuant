@@ -68,14 +68,6 @@ header nav {
   height: 100%;
   gap: 2px;
 }
-header .brand {
-  font-size: 13px;
-  font-weight: 600;
-  letter-spacing: 0.3px;
-  color: var(--ink);
-  border-right: 1px solid var(--sep);
-  padding-right: 19px;
-}
 header button {
   height: 100%;
   border: 0;
