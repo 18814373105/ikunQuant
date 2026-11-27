@@ -23,10 +23,52 @@ import {
   eventSide,
 } from "./types";
 
+function EquityPlaceholder({
+  monitor,
+  loaded,
+  disconnected,
+}: {
+  monitor?: Monitor;
+  loaded: boolean;
+  disconnected: boolean;
+}) {
+  let heading = "等待首个收盘记录";
+  let detail = "本轮监控完成首次收盘检查后，这里会显示组合权益。";
+  if (disconnected) {
+    heading = "暂时无法更新权益";
+    detail = "连接共享服务后，工作台会自动读取记录。";
+  } else if (!loaded) {
+    heading = "正在读取权益记录";
+    detail = "";
+  } else if (!monitor) {
+    heading = "暂无监控组合";
+    detail = "在「组合」中开启监控后，可在这里跟踪权益。";
+  } else if (monitor.error) {
+    heading = "收盘检查待核对";
+    detail = "检查详情见右侧组合面板，完成检查后会更新权益。";
+  }
+  return (
+    <section className="panel researchchart equityPlaceholder">
+      <PanelHead
+        title={
+          monitor ? monitor.portfolio.name + "　·　权益走势" : "组合权益走势"
+        }
+      />
+      <div className="emptyPlot" role="status">
+        <div className="emptyPlotCaption">
+          <strong>{heading}</strong>
+          {detail && <p>{detail}</p>}
+        </div>
+      </div>
+    </section>
+  );
+}
+
 export function Dashboard({
   monitors,
   signalRequest,
   loaded,
+  disconnected,
   spot,
   library,
   signal,
@@ -35,6 +77,7 @@ export function Dashboard({
   signalRequest?: SignalRequest;
   monitors: Monitor[];
   loaded: boolean;
+  disconnected: boolean;
   spot: SpotFeed;
   library: () => void;
   signal: (id: number, e: Entry) => void;
@@ -281,10 +324,11 @@ export function Dashboard({
           title={selected.portfolio.name + "　·　权益走势"}
         />
       ) : (
-        <div className="chartEmpty">
-          <PanelHead title="组合权益走势" />
-          <p className="empty">等待本轮权益记录</p>
-        </div>
+        <EquityPlaceholder
+          monitor={selected}
+          loaded={loaded}
+          disconnected={disconnected}
+        />
       )}
     </Desk>
   );

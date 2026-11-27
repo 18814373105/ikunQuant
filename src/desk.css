@@ -247,6 +247,9 @@
 .desk .sheet td:last-child {
   padding-right: 15px;
 }
+.monitorTable tbody tr[tabindex] {
+  height: 43px;
+}
 .monitorTable .sheet td {
   padding-block: 10px;
 }
@@ -406,13 +409,73 @@
   border-bottom: 2px solid #d7a169;
   color: #f3d1a4;
 }
-.researchchart,
-.chartEmpty {
+.researchchart {
   display: flex;
   flex-direction: column;
   padding: 0;
   flex: 1;
   min-height: 240px;
+}
+.emptyPlot {
+  position: relative;
+  display: grid;
+  place-items: center;
+  flex: 1;
+  margin: 14px 18px 20px;
+  padding: 20px;
+  text-align: center;
+  isolation: isolate;
+}
+.emptyPlot::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  background: repeating-linear-gradient(
+    to bottom,
+    transparent 0 calc(25% - 1px),
+    #32383b calc(25% - 1px) 25%
+  );
+  mask-image: linear-gradient(
+    90deg,
+    transparent,
+    black 17%,
+    black 83%,
+    transparent
+  );
+}
+.emptyPlotCaption {
+  max-width: 32em;
+  padding: 12px 18px;
+  background: var(--pane);
+}
+.emptyPlotCaption::before {
+  content: "";
+  display: block;
+  margin: 0 auto 12px;
+  width: 24px;
+  height: 2px;
+  background: #b9936a;
+}
+.emptyPlotCaption strong {
+  font-size: 14px;
+  font-weight: 550;
+}
+.emptyPlotCaption p {
+  margin: 6px 0 0;
+  font-size: 12px;
+  color: var(--muted);
+}
+.firstEquityPoint circle {
+  fill: none;
+  stroke: #b38e63;
+}
+.equityPlot .firstEquityPoint text {
+  fill: #dfbf96;
+  paint-order: stroke;
+  stroke: var(--pane);
+  stroke-width: 4px;
+  font-size: 12px;
 }
 .researchchart .equityPlot {
   flex: 1;

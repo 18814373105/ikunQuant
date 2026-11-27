@@ -316,6 +316,7 @@ function App() {
         <div className="homePage" hidden={page !== "home"}>
           <Dashboard
             signalRequest={signalRequest}
+            disconnected={!!syncError}
             monitors={mon}
             loaded={loaded}
             spot={spot}

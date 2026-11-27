@@ -146,6 +146,7 @@ export function EquityReview({
       ? points.findLastIndex((d) => d.date <= (trade.sold ?? last.date))
       : -1;
   const selected = points[hover ?? i];
+  const firstMonitoringPoint = n === 1 && !onTrade;
   const involved = useMemo(
     () =>
       "bars" in r
@@ -291,6 +292,20 @@ export function EquityReview({
         />
         <path d={strategyPath} fill="none" stroke="#e9b67e" strokeWidth="2" />
         <circle cx={x(n - 1)} cy={y(strategy[n - 1])} r="3" fill="#f5c991" />
+        {firstMonitoringPoint && (
+          <g className="firstEquityPoint">
+            <circle cx={x(0)} cy={y(strategy[0])} r="8" />
+            <text
+              x={x(0)}
+              y={
+                y(strategy[0]) < 48 ? y(strategy[0]) + 25 : y(strategy[0]) - 17
+              }
+              textAnchor="middle"
+            >
+              首日权益　¥{money(points[0].value)}
+            </text>
+          </g>
+        )}
         {first >= 0 && final >= first && (
           <rect
             data-interval="held"
@@ -313,7 +328,15 @@ export function EquityReview({
             key={j}
             x={x(j)}
             y={size.h - 3}
-            textAnchor={j === 0 ? "start" : j === n - 1 ? "end" : "middle"}
+            textAnchor={
+              n === 1
+                ? "middle"
+                : j === 0
+                  ? "start"
+                  : j === n - 1
+                    ? "end"
+                    : "middle"
+            }
           >
             {points[j].date}
           </text>
