@@ -231,6 +231,7 @@ pub fn commit(c: &mut Connection, r: &Report) -> Result<Vec<Event>> {
 pub struct MonitorView {
     pub portfolio: Portfolio,
     pub summary: Option<Point>,
+    pub equity: Vec<Point>,
     pub asof: Option<String>,
     pub trades: Vec<Trade>,
     pub events: Vec<Event>,
@@ -283,7 +284,8 @@ pub fn dashboard(c: &Connection) -> Result<Vec<MonitorView>> {
                 })
                 .unwrap_or_default(),
             events,
-            asof: r.map(|r| r.asof),
+            asof: r.as_ref().map(|r| r.asof.clone()),
+            equity: r.map(|r| r.equity).unwrap_or_default(),
         })
     }
     Ok(result)

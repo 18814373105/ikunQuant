@@ -1,13 +1,24 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
+import { Desk } from "./Desk";
 import { Modal } from "./Modal";
 import { EquityReview } from "./EquityReview";
 import { TradeReview } from "./TradeReview";
 import { Sheet, stepping } from "./Sheets";
-import { color, filterNames, money, pnl, type Report, type Portfolio } from "./types";
+import {
+  color,
+  filterNames,
+  money,
+  pnl,
+  type Report,
+  type Portfolio,
+} from "./types";
 import { compareTrades, type TradeSort } from "./tradeSort";
 
 type PerformanceColumn = "count" | "profit";
-type PerformanceSort = { column: PerformanceColumn; direction: "ascending" | "descending" };
+type PerformanceSort = {
+  column: PerformanceColumn;
+  direction: "ascending" | "descending";
+};
 
 export function Research({
   p,
@@ -41,13 +52,17 @@ export function Research({
     }),
     [order, setOrder] = useState<PerformanceSort | null>(null),
     [filterDialog, setFilterDialog] = useState(false);
-  const [experimentFilters, setExperimentFilters] = useState<boolean[] | null>(null);
+  const [experimentFilters, setExperimentFilters] = useState<boolean[] | null>(
+    null,
+  );
   const filters = experimentFilters ?? p.filters;
   const experimental = filters.some((on, i) => on !== p.filters[i]);
   const years = selectedYears ?? r?.portfolio.years ?? p.years;
   function changeFilters(next: boolean[]) {
     if (next.every((on, i) => on === filters[i])) return;
-    setExperimentFilters(next.some((on, i) => on !== p.filters[i]) ? next : null);
+    setExperimentFilters(
+      next.some((on, i) => on !== p.filters[i]) ? next : null,
+    );
     run(years, next);
   }
   useEffect(() => {
@@ -76,12 +91,14 @@ export function Research({
   const performanceHeader = (column: PerformanceColumn, label: string) => ({
     label,
     direction: order?.column === column ? order.direction : undefined,
-    sort: () => setOrder((old) => ({
-      column,
-      direction: old?.column === column && old.direction === "descending"
-        ? "ascending"
-        : "descending",
-    })),
+    sort: () =>
+      setOrder((old) => ({
+        column,
+        direction:
+          old?.column === column && old.direction === "descending"
+            ? "ascending"
+            : "descending",
+      })),
   });
   const trades = useMemo(
     () =>
@@ -98,61 +115,53 @@ export function Research({
     : -1;
   const chosen = trades[current],
     last = r?.equity.at(-1);
-  const [split, setSplit] = useState(44);
-  const desk = useRef<HTMLDivElement>(null);
-  const resize = (width: number) => setSplit(Math.min(58, Math.max(34, width)));
   const select = (v: string) => {
     C(v);
     setBuyDate(null);
   };
+  const actions = (
+    <>
+      <select
+        aria-label="回测组合"
+        value={p.id}
+        onChange={(e) => switchPortfolio(Number(e.target.value))}
+      >
+        {portfolios.map((portfolio) => (
+          <option key={portfolio.id} value={portfolio.id}>
+            {portfolio.name}
+          </option>
+        ))}
+      </select>
+      <select
+        aria-label="回测时长"
+        disabled={loading}
+        value={years}
+        onChange={(e) => {
+          const next = Number(e.target.value);
+          Y(next);
+          run(next, filters);
+        }}
+      >
+        {[1, 3, 5, 10].map((y) => (
+          <option key={y} value={y}>
+            近 {y} 年
+          </option>
+        ))}
+      </select>
+      <button disabled={loading} onClick={() => setFilterDialog(true)}>
+        {experimental ? "信号过滤 · 临时" : "信号过滤"}
+      </button>
+      <button
+        className="primary"
+        disabled={busy || loading}
+        onClick={() => run(years, filters)}
+      >
+        {running ? "正在获取日线并回放…" : "运行回测"}
+      </button>
+    </>
+  );
   return (
     <>
-      <button className="back" onClick={go}>
-        ‹　{p.name} · 组合概览
-      </button>
-      <div className="heading btHeading">
-        <h1>组合回测</h1>
-        <div className="actions">
-          <select
-            aria-label="回测组合"
-            value={p.id}
-            onChange={(e) => switchPortfolio(Number(e.target.value))}
-          >
-            {portfolios.map((portfolio) => (
-              <option key={portfolio.id} value={portfolio.id}>{portfolio.name}</option>
-            ))}
-          </select>
-          <select
-            aria-label="回测时长"
-            disabled={loading}
-            value={years}
-            onChange={(e) => {
-              const next = Number(e.target.value);
-              Y(next);
-              run(next, filters);
-            }}
-          >
-            {[1, 3, 5, 10].map((y) => (
-              <option key={y} value={y}>
-                近 {y} 年
-              </option>
-            ))}
-          </select>
-          <button
-            disabled={loading}
-            onClick={() => setFilterDialog(true)}
-          >
-            {experimental ? "信号过滤 · 临时" : "信号过滤"}
-          </button>
-          <button
-            className="primary"
-            disabled={busy || loading}
-            onClick={() => run(years, filters)}
-          >
-            {running ? "正在获取日线并回放…" : "运行回测"}
-          </button>
-        </div>
-      </div>
       {filterDialog && (
         <Modal title="回测信号过滤" close={() => setFilterDialog(false)}>
           <h2>回测信号过滤</h2>
@@ -162,22 +171,51 @@ export function Research({
               <input
                 type="checkbox"
                 checked={filters[i]}
-                onChange={(e) => changeFilters(filters.map((on, j) => j === i ? e.target.checked : on))}
-              /> {name}
+                onChange={(e) =>
+                  changeFilters(
+                    filters.map((on, j) => (j === i ? e.target.checked : on)),
+                  )
+                }
+              />{" "}
+              {name}
             </label>
           ))}
           <div className="actions">
-            <button disabled={!experimental} onClick={() => changeFilters(p.filters)}>恢复组合默认</button>
+            <button
+              disabled={!experimental}
+              onClick={() => changeFilters(p.filters)}
+            >
+              恢复组合默认
+            </button>
             <button onClick={() => setFilterDialog(false)}>完成</button>
           </div>
         </Modal>
       )}
-      <div
-        className="btDesk"
-        ref={desk}
-        style={{
-          gridTemplateColumns: `minmax(0,${split}%) 7px minmax(0,1fr)`,
-        }}
+      <Desk
+        page="research"
+        context="历史模拟"
+        actions={actions}
+        inspector={
+          <section id="stockPane">
+            <TradeReview
+              key={[r?.checked, code, chosen?.bought].join("/")}
+              r={r}
+              portfolio={r?.portfolio ?? p}
+              code={code}
+              trades={trades}
+              index={current}
+              choose={(i) => setBuyDate(trades[i].bought)}
+              sort={tradeSort}
+              sortBy={(column) => {
+                setBuyDate(chosen?.bought ?? null);
+                setTradeSort((old) => ({
+                  column,
+                  ascending: old.column === column && !old.ascending,
+                }));
+              }}
+            />
+          </section>
+        }
       >
         <section id="poolPane">
           {r && last ? (
@@ -231,20 +269,23 @@ export function Research({
             </Sheet>
             {!list.length && <p className="empty">暂无个股表现</p>}
           </section>
-          <section className="panel">
-            <h3>回测统计</h3>
-            {r &&
-              (r.portfolio.capital !== p.capital ||
-                r.portfolio.cap !== p.cap ||
-                r.portfolio.giveback !== p.giveback ||
-                r.portfolio.filters.some((flag, i) => flag !== filters[i]) ||
-                r.portfolio.members.length !== p.members.length ||
-                r.portfolio.members.some(
-                  (m, i) => m.code !== p.members[i]?.code,
-                ) ||
-                r.portfolio.years !== years) && (
-                <p className="note">当前显示上一次完成的结果，与所选回测条件不同。</p>
-              )}
+          {r &&
+            (r.portfolio.capital !== p.capital ||
+              r.portfolio.cap !== p.cap ||
+              r.portfolio.giveback !== p.giveback ||
+              r.portfolio.filters.some((flag, i) => flag !== filters[i]) ||
+              r.portfolio.members.length !== p.members.length ||
+              r.portfolio.members.some(
+                (m, i) => m.code !== p.members[i]?.code,
+              ) ||
+              r.portfolio.years !== years) && (
+              <p className="note">
+                当前显示上一次完成的结果，与所选回测条件不同。
+              </p>
+            )}
+          <details className="reportStats">
+            <summary>回测统计与口径</summary>
+            <button onClick={go}>返回组合概览</button>
             {r?.notes.length ? (
               <details className="note">
                 <summary>行情说明 · {r.notes.length} 项</summary>
@@ -279,55 +320,9 @@ export function Research({
             ) : (
               <small>暂无统计数据</small>
             )}
-          </section>
+          </details>
         </section>
-        <div
-          className="splitter"
-          role="separator"
-          aria-label="调整左右研究窗格宽度"
-          aria-orientation="vertical"
-          aria-valuemin={34}
-          aria-valuemax={58}
-          aria-valuenow={Math.round(split)}
-          tabIndex={0}
-          onPointerDown={(e) => e.currentTarget.setPointerCapture(e.pointerId)}
-          onPointerMove={(e) => {
-            if (
-              !e.currentTarget.hasPointerCapture(e.pointerId) ||
-              !desk.current
-            )
-              return;
-            const box = desk.current.getBoundingClientRect();
-            resize(((e.clientX - box.left) * 100) / box.width);
-          }}
-          onDoubleClick={() => resize(44)}
-          onKeyDown={(e) => {
-            if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
-              e.preventDefault();
-              resize(split + (e.key === "ArrowRight" ? 2 : -2));
-            }
-          }}
-        />
-        <section id="stockPane">
-          <TradeReview
-            key={[r?.checked, code, chosen?.bought].join("/")}
-            r={r}
-            portfolio={r?.portfolio ?? p}
-            code={code}
-            trades={trades}
-            index={current}
-            choose={(i) => setBuyDate(trades[i].bought)}
-            sort={tradeSort}
-            sortBy={(column) => {
-              setBuyDate(chosen?.bought ?? null);
-              setTradeSort((old) => ({
-                column,
-                ascending: old.column === column && !old.ascending,
-              }));
-            }}
-          />
-        </section>
-      </div>
+      </Desk>
     </>
   );
 }

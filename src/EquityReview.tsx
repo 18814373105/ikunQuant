@@ -1,4 +1,4 @@
-import { useState, useMemo, useEffect } from "react";
+import { useState, useMemo, useEffect, useRef, useId } from "react";
 import { type Report, type Trade, money, cname, color } from "./types";
 import { invoke } from "./api";
 import { signed } from "./Sheets";
@@ -6,13 +6,30 @@ export function EquityReview({
   r,
   trade,
   onTrade,
+  title = "回测权益走势",
 }: {
-  r: Report;
+  r: Report | Pick<Report, "equity" | "portfolio">;
+  title?: string;
   trade?: Trade;
-  onTrade: (t: Trade) => void;
+  onTrade?: (t: Trade) => void;
 }) {
   const points = r.equity,
     n = points.length;
+  const chart = useRef<SVGSVGElement>(null);
+  const gradient = useId();
+  const [size, setSize] = useState({ w: 600, h: 220 });
+  useEffect(() => {
+    const svg = chart.current!;
+    const observer = new ResizeObserver(([entry]) => {
+      if (entry.contentRect.width && entry.contentRect.height)
+        setSize({ w: entry.contentRect.width, h: entry.contentRect.height });
+    });
+    observer.observe(svg);
+    return () => observer.disconnect();
+  }, []);
+  const left = 10,
+    right = Math.max(50, size.w - 57),
+    bottom = Math.max(38, size.h - 25);
   const { from, trough, depth } = useMemo(() => {
     let peak = 0,
       from = 0,
@@ -85,8 +102,11 @@ export function EquityReview({
       const padding = (max - min) * 0.07 || (percent ? 1 : capital * 0.005);
       const low = min - padding,
         high = max + padding;
-      const x = (index: number) => 68 + ((index + 0.5) * 752) / n,
-        y = (v: number) => 157 - ((v - low) / (high - low)) * 137;
+      const x = (index: number) =>
+          n === 1
+            ? (left + right) / 2
+            : left + (index * (right - left)) / (n - 1),
+        y = (v: number) => bottom - ((v - low) / (high - low)) * (bottom - 14);
       function path(values: (number | null)[]) {
         return values
           .map((v, j) =>
@@ -109,11 +129,11 @@ export function EquityReview({
         strategyPath: path(strategy),
         indexPath: path(benchmark),
       };
-    }, [points, n, capital, percent, quotes, base]);
-  const baseline = percent ? 0 : capital;
-  const gridValues = [high, (high + low) / 2, low]
-    .filter((v) => Math.abs(y(v) - y(baseline)) >= 16)
-    .concat(baseline);
+    }, [points, n, capital, percent, quotes, base, right, bottom]);
+  const gridValues = Array.from(
+    { length: 5 },
+    (_, i) => low + ((high - low) * i) / 4,
+  );
   const readIndex = hover ?? i;
   const strategyValue = strategy[readIndex],
     benchmarkValue = benchmark[readIndex];
@@ -128,22 +148,26 @@ export function EquityReview({
   const selected = points[hover ?? i];
   const involved = useMemo(
     () =>
-      r.trades
-        .filter(
-          (t) => t.bought <= point.date && (!t.sold || t.sold >= point.date),
-        )
-        .map((t) => {
-          const mark = r.bars[t.code]?.findLast(
-            (b) => b.date <= point.date,
-          )?.close;
-          return {
-            t,
-            v:
-              ((t.sold === point.date ? t.exit : (mark ?? t.price)) - t.price) *
-              t.qty,
-          };
-        })
-        .sort((a, b) => Math.abs(b.v) - Math.abs(a.v)),
+      "trades" in r
+        ? r.trades
+            .filter(
+              (t) =>
+                t.bought <= point.date && (!t.sold || t.sold >= point.date),
+            )
+            .map((t) => {
+              const mark = r.bars[t.code]?.findLast(
+                (b) => b.date <= point.date,
+              )?.close;
+              return {
+                t,
+                v:
+                  ((t.sold === point.date ? t.exit : (mark ?? t.price)) -
+                    t.price) *
+                  t.qty,
+              };
+            })
+            .sort((a, b) => Math.abs(b.v) - Math.abs(a.v))
+        : [],
     [r, point.date],
   );
   const locate = (clientX: number, svg: SVGSVGElement) => {
@@ -152,14 +176,14 @@ export function EquityReview({
       0,
       Math.min(
         n - 1,
-        Math.floor(((((clientX - box.left) / box.width) * 850 - 68) * n) / 752),
+        Math.round(((clientX - box.left - left) * (n - 1)) / (right - left)),
       ),
     );
   };
   return (
     <section className="panel researchchart">
       <div className="spread">
-        <h3>策略权益走势</h3>
+        <h3>{title}</h3>
         <div className="equityTools">
           <select
             aria-label="对比指数"
@@ -188,7 +212,7 @@ export function EquityReview({
       </div>
       <div className="comparisonMetrics">
         <div>
-          <small className="strategyKey">策略{percent ? "收益" : "权益"}</small>
+          <small className="strategyKey">{r.portfolio.name}</small>
           <b className={percent ? color(strategyValue) : ""}>
             {valueLabel(strategyValue)}
           </b>
@@ -214,8 +238,9 @@ export function EquityReview({
         </div>
       </div>
       <svg
+        ref={chart}
         className="equityPlot"
-        viewBox="0 0 850 192"
+        viewBox={`0 0 ${size.w} ${size.h}`}
         preserveAspectRatio="none"
         role="img"
         aria-label={`策略与${indexName}同期对比，点击锁定日期，左右键逐日移动`}
@@ -236,59 +261,64 @@ export function EquityReview({
           }
         }}
       >
-        {depth > 0 && (
-          <rect
-            x={x(from)}
-            y="12"
-            width={Math.max(1, x(trough) - x(from))}
-            height="146"
-            fill="#bb9859"
-            opacity=".17"
-          />
-        )}
-        {gridValues.map((v, j) => (
-          <g key={j}>
+        <defs>
+          <linearGradient id={gradient} x1="0" y1="0" x2="0" y2="1">
+            <stop stopColor="#e9b67e" stopOpacity=".18" />
+            <stop offset="1" stopColor="#e9b67e" stopOpacity="0" />
+          </linearGradient>
+        </defs>
+        {gridValues.map((v) => (
+          <g key={v}>
             <path
               className="gridLine"
-              strokeDasharray={v === baseline ? undefined : "3 4"}
-              d={"M68 " + y(v) + "H820"}
+              strokeDasharray="3 4"
+              d={`M${left} ${y(v)}H${right}`}
             />
-            <text x="1" y={y(v) + 3}>
-              {percent ? v.toFixed(2) + "%" : (v / 10000).toFixed(2) + "万"}
+            <text x={right + 7} y={y(v) + 3}>
+              {percent ? v.toFixed(1) + "%" : (v / 10000).toFixed(2) + "万"}
             </text>
           </g>
         ))}
-        <path d={strategyPath} fill="none" stroke="#85b4ff" strokeWidth="2.4" />
+        <path
+          d={strategyPath + ` L${x(n - 1)} ${bottom}H${x(0)}Z`}
+          fill={`url(#${gradient})`}
+        />
         <path
           data-series="benchmark"
           d={indexPath}
           fill="none"
-          stroke="#eab365"
-          strokeWidth="2"
-          strokeDasharray="6 3"
+          stroke="#829bb4"
+          strokeWidth="1.6"
         />
+        <path d={strategyPath} fill="none" stroke="#e9b67e" strokeWidth="2" />
+        <circle cx={x(n - 1)} cy={y(strategy[n - 1])} r="3" fill="#f5c991" />
         {first >= 0 && final >= first && (
           <rect
             data-interval="held"
-            x={68 + (first * 752) / n}
-            width={Math.max(2, ((final - first + 1) * 752) / n)}
-            y="158"
-            height="5"
+            x={x(first)}
+            y={bottom + 1}
+            width={Math.max(2, x(final) - x(first))}
+            height="3"
             fill="#93c7ce"
           />
         )}
-        <path
-          d={"M" + x(readIndex) + " 12V158"}
-          stroke="#efc06c"
-          strokeWidth="2"
-          strokeDasharray="4 3"
-        />
-        <text x="68" y="186">
-          {points[0].date}
-        </text>
-        <text x="820" y="186" textAnchor="end">
-          {last.date}
-        </text>
+        {(hover !== null || i !== n - 1) && (
+          <path
+            d={`M${x(readIndex)} 10V${bottom}`}
+            stroke="#b1b5b7"
+            strokeDasharray="3 3"
+          />
+        )}
+        {[...new Set([0, Math.floor(n / 2), n - 1])].map((j) => (
+          <text
+            key={j}
+            x={x(j)}
+            y={size.h - 3}
+            textAnchor={j === 0 ? "start" : j === n - 1 ? "end" : "middle"}
+          >
+            {points[j].date}
+          </text>
+        ))}
       </svg>
       {(status || benchmarkValue === null) && (
         <div className="indexStatus">
@@ -308,38 +338,45 @@ export function EquityReview({
         {selected.date}　策略权益 ¥{money(selected.value)}　现金 ¥
         {money(selected.cash)}
       </div>
-      <div className="hint">基准按首日收盘起算，以相同期初资金折算。</div>
-      <div className="lensbar">
-        <button onClick={() => D(trough)}>
-          定位最大回撤　−{money(depth * 100)}%
-        </button>
-        <small>
-          峰值 {points[from].date} → 谷底 {points[trough].date}
-        </small>
-      </div>
-      <details className="dateMore">
-        <summary>查看锁定日的持仓与成交</summary>
-        <div className="dateInfo">
-          <b>
-            {point.date}　¥{money(point.value)}
-          </b>
-          <p>当日收盘持仓 {point.held.length} 只</p>
-          {involved.map(({ t, v }) => (
-            <button
-              className="exposure"
-              key={t.code + t.bought}
-              onClick={() => onTrade(t)}
-            >
-              <span>
-                {cname(r.portfolio, t.code)}{" "}
-                <small>{t.sold === point.date ? "当日平仓" : "持仓中"}</small>
-              </span>
-              <b className={color(v)}>{signed(v)} ›</b>
+      {onTrade && (
+        <details className="equityMore">
+          <summary>回撤与持仓明细</summary>
+          <div className="hint">基准按首日收盘起算，以相同期初资金折算。</div>
+          <div className="lensbar">
+            <button onClick={() => D(trough)}>
+              定位最大回撤　−{money(depth * 100)}%
             </button>
-          ))}
-          {!involved.length && <small>本日无持仓或平仓交易。</small>}
-        </div>
-      </details>
+            <small>
+              峰值 {points[from].date} → 谷底 {points[trough].date}
+            </small>
+          </div>
+          <details className="dateMore">
+            <summary>查看锁定日的持仓与成交</summary>
+            <div className="dateInfo">
+              <b>
+                {point.date}　¥{money(point.value)}
+              </b>
+              <p>当日收盘持仓 {point.held.length} 只</p>
+              {involved.map(({ t, v }) => (
+                <button
+                  className="exposure"
+                  key={t.code + t.bought}
+                  onClick={() => onTrade(t)}
+                >
+                  <span>
+                    {cname(r.portfolio, t.code)}{" "}
+                    <small>
+                      {t.sold === point.date ? "当日平仓" : "持仓中"}
+                    </small>
+                  </span>
+                  <b className={color(v)}>{signed(v)} ›</b>
+                </button>
+              ))}
+              {!involved.length && <small>本日无持仓或平仓交易。</small>}
+            </div>
+          </details>
+        </details>
+      )}
     </section>
   );
 }

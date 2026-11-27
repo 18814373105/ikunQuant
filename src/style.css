@@ -783,7 +783,6 @@ main[data-view="signal"] article {
   width: 80px;
   height: 22px;
   margin-left: auto;
-  color: #a6bdc4;
   cursor: default;
 }
 @media (max-width: 950px) {

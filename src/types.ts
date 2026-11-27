@@ -67,6 +67,7 @@ export type Report = {
 export type Monitor = {
   portfolio: Portfolio;
   summary: Point | null;
+  equity: Point[];
   asof: string | null;
   trades: Trade[];
   events: Entry[];

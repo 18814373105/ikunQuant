@@ -21,9 +21,16 @@ import { Library } from "./Library";
 import { Research } from "./Research";
 import { useSpotQuotes, SpotPrice } from "./spotQuotes";
 import { SignalChart } from "./SignalChart";
+import { DeskIcon, workspaceNames, type Workspace } from "./Desk";
 import "./style.css";
+import "./desk.css";
 type Page = "home" | "library" | "research" | "ledger" | "signal";
-type BacktestRequest = { id: number; years: number; filters: boolean[]; view: number };
+type BacktestRequest = {
+  id: number;
+  years: number;
+  filters: boolean[];
+  view: number;
+};
 function App() {
   const [connectionOpen, setConnectionOpen] = useState(false);
   const [syncError, setSyncError] = useState("");
@@ -60,7 +67,7 @@ function App() {
     page === "home"
       ? mon.flatMap((m) => m.trades.map((t) => t.code))
       : page === "library"
-        ? libraryPortfolio?.members.map((m) => m.code)
+        ? all.flatMap((item) => item.members.map((m) => m.code))
         : page === "ledger"
           ? m?.trades.map((t) => t.code)
           : page === "signal" && entry
@@ -74,15 +81,27 @@ function App() {
       invoke<Monitor[]>("overview"),
     ]);
     if (ticket !== refreshCount.current) return;
-    const today = new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Shanghai" }).format(new Date());
+    const today = new Intl.DateTimeFormat("sv-SE", {
+      timeZone: "Asia/Shanghai",
+    }).format(new Date());
     const seen = new Set<string>();
     for (const m of ms) {
       for (const e of m.events.filter((e) => e.day === today)) {
-        const key = JSON.stringify([m.portfolio.id, m.portfolio.started, e.day, e.code, e.kind]);
+        const key = JSON.stringify([
+          m.portfolio.id,
+          m.portfolio.started,
+          e.day,
+          e.code,
+          e.kind,
+        ]);
         seen.add(key);
         if (announced.current && !announced.current.has(key)) {
-          void native("signal_notice", { title: m.portfolio.name + " · " + e.kind,
-            body: [cname(m.portfolio, e.code), e.code, px(e.price), e.why].join("　") }).catch(() => {});
+          void native("signal_notice", {
+            title: m.portfolio.name + " · " + e.kind,
+            body: [cname(m.portfolio, e.code), e.code, px(e.price), e.why].join(
+              "　",
+            ),
+          }).catch(() => {});
         }
       }
     }
@@ -93,8 +112,12 @@ function App() {
     F(true);
   }
   useEffect(() => {
-    const sync = () => { void refresh().catch((e) => setSyncError(String(e))); };
-    const syncVisible = () => { if (!document.hidden) sync(); };
+    const sync = () => {
+      void refresh().catch((e) => setSyncError(String(e)));
+    };
+    const syncVisible = () => {
+      if (!document.hidden) sync();
+    };
     sync();
     const timer = window.setInterval(syncVisible, 30000);
     window.addEventListener("focus", syncVisible);
@@ -142,7 +165,12 @@ function App() {
         J(log);
         if (pg === "research") {
           const portfolio = all.find((item) => item.id === n);
-          if (portfolio) void execute(n, rep?.portfolio.years ?? portfolio.years, portfolio.filters);
+          if (portfolio)
+            void execute(
+              n,
+              rep?.portfolio.years ?? portfolio.years,
+              portfolio.filters,
+            );
         }
       }
     } catch (ex) {
@@ -209,7 +237,9 @@ function App() {
       requestAnimationFrame(() =>
         (
           document.querySelector<HTMLElement>(".catalogRail tr.sel") ??
-          document.querySelector<HTMLElement>(".libraryPage .worktitle button")
+          document.querySelector<HTMLElement>(
+            ".libraryPage .deskActions button",
+          )
         )?.focus(),
       );
     } catch (e) {
@@ -225,38 +255,43 @@ function App() {
     (page === "ledger" && via === "home");
   return (
     <>
-      <header>
-        <nav>
-          <button
-            className={homeTab ? "active" : ""}
-            onClick={() => route("home")}
-          >
-            工作台
-          </button>
-          <button
-            className={!homeTab && page !== "research" ? "active" : ""}
-            onClick={() => route("library")}
-          >
-            组合
-          </button>
-          <button
-            className={page === "research" ? "active" : ""}
-            aria-current={page === "research" ? "page" : undefined}
-            disabled={!loaded}
-            onClick={() => {
-              if (page === "research") return;
-              if (libraryPortfolio) openBacktest(libraryPortfolio.id);
-              else route("research", 0);
-            }}
-          >
-            回测
-          </button>
+      <aside className="deskRail">
+        <img
+          src={new URL("../src-tauri/icons/64x64.png", import.meta.url).href}
+          alt="爱坤量化"
+        />
+        <nav aria-label="工作区">
+          {(Object.keys(workspaceNames) as Workspace[]).map((k) => {
+            const active =
+              k ===
+              (homeTab ? "home" : page === "research" ? "research" : "library");
+            return (
+              <button
+                key={k}
+                aria-current={active ? "page" : undefined}
+                disabled={k === "research" && !loaded}
+                onClick={() => {
+                  if (page === k) return;
+                  if (k === "research" && libraryPortfolio)
+                    openBacktest(libraryPortfolio.id);
+                  else route(k);
+                }}
+              >
+                <DeskIcon kind={k} />
+                <span>{workspaceNames[k]}</span>
+              </button>
+            );
+          })}
         </nav>
-        <small><button onClick={() => setConnectionOpen(true)}>连接服务</button>　模拟记账</small>
-      </header>
+      </aside>
       {connectionOpen && <Connection close={() => setConnectionOpen(false)} />}
       <main data-view={page}>
-        {syncError && <div className="note" role="alert">{syncError} <button onClick={() => setConnectionOpen(true)}>连接服务</button></div>}
+        {syncError && (
+          <div className="note" role="alert">
+            {syncError}{" "}
+            <button onClick={() => setConnectionOpen(true)}>连接服务</button>
+          </div>
+        )}
         {error && (
           <div className="note" role="alert">
             {error} <button onClick={() => E("")}>收起</button>
@@ -275,7 +310,6 @@ function App() {
         {libraryVisited && (
           <div className="libraryPage" hidden={page !== "library"}>
             <Library
-              key={libraryPortfolio?.id}
               spot={spot}
               loaded={loaded}
               all={all}
@@ -311,7 +345,14 @@ function App() {
           <section className="panel">
             <h1>组合回测</h1>
             <p className="empty">暂无可回测的组合</p>
-            <button onClick={() => { setStrategyOnly(false); V(blank()); }}>新建组合</button>
+            <button
+              onClick={() => {
+                setStrategyOnly(false);
+                V(blank());
+              }}
+            >
+              新建组合
+            </button>
           </section>
         )}
         {page === "research" && p && (
@@ -364,7 +405,9 @@ function App() {
                 <span className={eventSide(entry.kind)}>{entry.kind}</span>
               </h3>
               {entry.kind === "买点成立" && (
-                <p>信号日收盘确认，下一交易日可买入。模拟记账按下一交易日开盘价计算。</p>
+                <p>
+                  信号日收盘确认，下一交易日可买入。模拟记账按下一交易日开盘价计算。
+                </p>
               )}
               <p>
                 {reason(entry.why)}　收盘 {px(entry.price)}
@@ -374,9 +417,26 @@ function App() {
         )}
       </main>
       <footer>
-        模拟记账
+        <button
+          className="connectionState"
+          onClick={() => setConnectionOpen(true)}
+        >
+          <i className={loaded && !syncError ? "healthy" : ""} />
+          {syncError
+            ? "服务连接失败"
+            : loaded
+              ? "共享服务已连接"
+              : "正在连接服务"}
+        </button>
+        <span>
+          {mon.length
+            ? mon.every((m) => m.asof && !m.error && m.asof === mon[0].asof)
+              ? "最近确认收盘　" + mon[0].asof
+              : "部分组合待确认"
+            : "暂无监控组合"}
+        </span>
         <span className="push">
-          {busy ? "后台任务进行中" : "行情周期　日线　│　人民币 CNY"}
+          {busy ? "后台任务进行中" : "模拟记账　│　北京时间"}
         </span>
       </footer>
       {deleteTarget && (

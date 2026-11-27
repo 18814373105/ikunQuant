@@ -1,9 +1,18 @@
 import { useEffect, useState } from "react";
 import { invoke } from "./api";
+import { Desk } from "./Desk";
+import { Trace } from "./Trace";
 import { Sheet, PanelHead, stepping, signed } from "./Sheets";
-import { type SpotFeed, SpotPrice } from "./spotQuotes";
+import { type SpotFeed } from "./spotQuotes";
 import { PricePlot } from "./PricePlot";
-import { filterNames, type Portfolio, type Bar, color, money } from "./types";
+import {
+  filterNames,
+  type Portfolio,
+  type Bar,
+  color,
+  money,
+  px,
+} from "./types";
 type Quotes = Record<string, Bar[]>;
 function useQuotes(p: Portfolio | undefined, target: string) {
   const [series, setSeries] = useState<Quotes>({}),
@@ -54,27 +63,34 @@ function useQuotes(p: Portfolio | undefined, target: string) {
   }, [p?.id, p?.revision, refresh, target]);
   return { series, errors, loading, reload: () => request((n) => n + 1) };
 }
-function Trace({ bars }: { bars: Bar[] }) {
-  const values = bars.slice(-20).map((b) => b.close),
-    low = Math.min(...values),
-    range = Math.max(...values) - low;
-  if (!values.length) return <>—</>;
+function Breadth({
+  portfolio,
+  spot,
+  day,
+}: {
+  portfolio: Portfolio;
+  spot: SpotFeed;
+  day: string;
+}) {
+  const counts = [0, 0, 0];
+  for (const { code } of portfolio.members) {
+    const q = spot.quotes[code];
+    if (!q?.previous || q.at.slice(0, 10) !== day) continue;
+    counts[q.price > q.previous ? 0 : q.price === q.previous ? 1 : 2]++;
+  }
+  const covered = counts.reduce((a, b) => a + b, 0);
   return (
-    <svg className="trace" viewBox="0 0 84 24" aria-hidden="true">
-      <polyline
-        stroke="currentColor"
-        strokeWidth="1.4"
-        fill="none"
-        points={values
-          .map((v, i) =>
-            [
-              2 + (i * 80) / Math.max(1, values.length - 1),
-              range ? 21 - ((v - low) * 18) / range : 12,
-            ].join(","),
-          )
-          .join(" ")}
-      />
-    </svg>
+    <span
+      className="breadth"
+      title={day + "　已报价 " + covered + " / " + portfolio.members.length}
+    >
+      <span>
+        {counts.map((v, i) => (
+          <i key={i} style={{ flexGrow: v }} />
+        ))}
+      </span>
+      <small>{covered ? counts.join(" / ") : "— / — / —"}</small>
+    </span>
   );
 }
 export function Library({
@@ -114,8 +130,7 @@ export function Library({
   const [query, Q] = useState(""),
     [order, O] = useState("original"),
     [code, C] = useState(""),
-    [period, Y] = useState(60),
-    [expanded, X] = useState(true);
+    [period, Y] = useState(60);
   const change = (k: string) => {
     const q = spot.quotes[k];
     return q?.previous ? (q.price / q.previous - 1) * 100 : null;
@@ -139,275 +154,266 @@ export function Library({
         .filter(Boolean),
     ),
   ].sort();
-  return (
+  const quote = member && spot.quotes[member.code];
+  const selectedChange = member ? change(member.code) : null;
+  const quoteDay =
+    Object.values(spot.quotes)
+      .map((q) => q.at.slice(0, 10))
+      .sort()
+      .at(-1) ?? "";
+  const inspector = (
     <>
-      <div className="worktitle">
-        <h1>组合研究</h1>
-        <button onClick={newPortfolio}>＋ 新建组合</button>
+      <PanelHead title="标的速览">
+        <small>{quote?.at ?? "等待报价"}</small>
+      </PanelHead>
+      <div className="quoteTop">
+        <div>
+          <strong>{member?.name ?? "未选择标的"}</strong>
+          <small>
+            {member?.code}　
+            {member && (/^[569]/.test(member.code) ? "上海" : "深圳")}
+          </small>
+        </div>
+        <div>
+          <strong>{quote ? px(quote.price) : "—"}</strong>
+          <small className={color(selectedChange ?? 0)}>
+            {selectedChange !== null ? signed(selectedChange) + "%" : "—"}
+          </small>
+        </div>
       </div>
-      <div className="catalogDesk researchCatalog">
-        <section className="catalogRail">
-          <PanelHead title="我的组合">
-            <div className="portfolioListActions">
-              <small>{all.length} 个</small>
-              <button disabled={!p || busy} onClick={() => p && remove(p)}>
-                删除组合
-              </button>
-            </div>
-          </PanelHead>
-          <div className="portfolioList">
-            <Sheet columns={["组合名称", "成分", "状态"]}>
-              {all.map((a) => (
-                <tr
-                  key={a.id}
-                  tabIndex={a.id === p?.id ? 0 : -1}
-                  className={a.id === p?.id ? "sel" : ""}
-                  aria-selected={a.id === p?.id}
-                  onClick={() => select(a.id)}
-                  onKeyDown={(e) =>
-                    stepping(e, (i) => {
-                      select(all[i].id);
-                      requestAnimationFrame(() =>
-                        document
-                          .querySelector<HTMLElement>(".catalogRail tr.sel")
-                          ?.focus(),
-                      );
-                    })
-                  }
-                >
-                  <td>{a.name}</td>
-                  <td>{a.members.length}</td>
-                  <td>{a.started ? "跟踪中" : "研究中"}</td>
-                </tr>
-              ))}
-            </Sheet>
-            {!p && (
-              <p className="empty">{loaded ? "暂无组合" : "正在读取组合…"}</p>
-            )}
-          </div>
-          <PanelHead title="策略配置">
-            <button disabled={!p} onClick={() => edit(true)}>
-              设置
-            </button>
-          </PanelHead>
-          <div className="ruleSheet">
-            {p ? (
-              <>
-                <h2>日线反转</h2>
-                <div className="fundPair">
-                  {[
-                    ["组合资金 / 元", p.capital],
-                    ["单只上限 / 元", p.cap],
-                  ].map(([label, value]) => (
-                    <div key={label}>
-                      <small>{label}</small>
-                      <b>{money(Number(value))}</b>
-                    </div>
-                  ))}
-                </div>
-                <dl className="rules">
-                  <dt>下跌锚点</dt>
-                  <dd>首个下跌锚点由阴线收盘跌破前一根阴线最低价形成。此后任意 K 线的收盘价严格低于当前锚点的最低价，就更新下跌锚点。</dd>
-                  <dt>入场条件</dt>
-                  <dd>阳线收盘突破下跌锚点高点</dd>
-                  <dt>买入时点</dt>
-                  <dd>买点收盘确认，下一交易日开盘模拟买入</dd>
-                  <dt>卖出锚点</dt>
-                  <dd>从买入信号 K 起，阳线或仅带下影线的平盘 K 线，收盘严格超过此前所有 K 线的最高价时，取当日最低价作为卖出锚点。阳线上下影线合计达到实体的 2 倍时，沿用原锚点。单侧影线同样计入，当天最高价仍参与后续突破比较。</dd>
-                  <dt>退出条件</dt>
-                  <dd>跌破卖出锚点或触及 5% 硬止损</dd>
-                  <dt>回吐保护</dt>
-                  <dd>{p.giveback ? p.giveback + "%" : "关闭"}</dd>
-                </dl>
-                <h3>信号过滤</h3>
-                {filterNames.map((s, i) => (
-                  <div key={s} className="filterRow">
-                    <span>{s}</span>
-                    <b className={p.filters[i] ? "on" : ""}>
-                      {p.filters[i] ? "启用" : "关闭"}
-                    </b>
-                  </div>
-                ))}
-              </>
-            ) : (
-              <p className="empty">暂无策略配置</p>
-            )}
-          </div>
-        </section>
-        <section className="instrumentDesk">
-          <div className="folioBar">
-            <h2>{p?.name ?? "组合概览"}</h2>
-            <select
-              aria-label="组合状态"
-              disabled={busy || !p}
-              value={!p ? "" : p.started ? "on" : "off"}
-              onChange={(e) => track(e.target.value === "on")}
-            >
-              {!p && <option value="">—</option>}
-              <option value="on">跟踪中</option>
-              <option value="off">研究中</option>
-            </select>
-            <div className="folioActions">
-              <button disabled={!p} onClick={ledger}>
-                查看台账
-              </button>
-              <button disabled={!p} onClick={() => edit(false)}>
-                编辑组合
-              </button>
-              <button
-                disabled={!p}
-                className="primary"
-                onClick={() => backtest(member?.code ?? "")}
-              >
-                进入回测
-              </button>
-            </div>
-          </div>
-          <div className="membersBar">
-            <div>
-              <h3>
-                成分标的{" "}
-                <small>
-                  {query ? rows.length + " / " : ""}
-                  {p?.members.length ?? 0} 只
-                </small>
-              </h3>
-              <small>
-                {asofs.length
-                  ? "前复权日线　" +
-                    (asofs.length > 1 ? asofs[0] + " — " : "") +
-                    asofs.at(-1)
-                  : loading
-                    ? "正在读取日线…"
-                    : "暂无收盘日线"}
-              </small>
-            </div>
-            <div className="memberControls">
-              <input
-                aria-label="查找成分标的"
-                type="search"
-                placeholder="证券名称或代码"
-                value={query}
-                onChange={(e) => Q(e.target.value)}
-              />
-              <select
-                aria-label="成分标的排序"
-                value={order}
-                onChange={(e) => O(e.target.value)}
-              >
-                <option value="original">组合顺序</option>
-                <option value="high">涨幅优先</option>
-                <option value="low">跌幅优先</option>
-              </select>
-            </div>
-          </div>
-          <div id="memberTable">
-            {spot.status && (
-              <small className="quoteNotice">{spot.status}</small>
-            )}
-            {Object.keys(errors).length > 0 && (
-              <details className="quoteIssue">
-                <summary>
-                  行情更新提示 · {Object.keys(errors).length} 项
-                </summary>
-                <button disabled={loading} onClick={reload}>
-                  重新获取
-                </button>
-                {Object.entries(errors).map(([k, v]) => (
-                  <p key={k}>
-                    {k}　{v}
-                  </p>
-                ))}
-              </details>
-            )}
-            <Sheet
-              columns={[
-                "证券名称",
-                "代码",
-                "最新价",
-                "日涨跌幅",
-                "近 20 日走势",
-              ]}
-            >
-              {rows.map((m) => {
-                const selected = m.code === member?.code,
-                  bars = series[m.code] ?? [],
-                  pct = change(m.code);
-                return (
-                  <tr
-                    key={m.code}
-                    tabIndex={selected ? 0 : -1}
-                    className={selected ? "sel" : ""}
-                    aria-selected={selected}
-                    onClick={() => C(m.code)}
-                    onKeyDown={(e) => stepping(e, (i) => C(rows[i].code))}
-                    title={spot.quotes[m.code]?.at}
-                  >
-                    <td>{m.name}</td>
-                    <td className="ticker">{m.code}</td>
-                    <td>
-                      <SpotPrice feed={spot} code={m.code} />
-                    </td>
-                    <td className={color(pct ?? 0)}>
-                      {pct !== null ? signed(pct) + "%" : "—"}
-                    </td>
-                    <td>
-                      <Trace bars={bars} />
-                    </td>
-                  </tr>
-                );
-              })}
-            </Sheet>
-            {!rows.length && (
-              <p className="empty">
-                {query ? "没有匹配的成分标的" : "暂无成分标的"}
-              </p>
-            )}
-          </div>
-
-          <section id="memberInspector">
-            <div className="inspectHead">
-              <div className="inspectName">
-                <b>{member?.name ?? "个股行情"}</b>
-                <small>{member?.code}</small>
-                <span>已收盘日 K</span>
-                {member && (
-                  <small>
-                    最新价 <SpotPrice feed={spot} code={member.code} />
-                  </small>
-                )}
-              </div>
-              <div className="inspectTools">
-                {expanded &&
-                  [20, 60].map((n) => (
-                    <button
-                      disabled={!member}
-                      key={n}
-                      aria-pressed={period === n}
-                      onClick={() => Y(n)}
-                    >
-                      {n} 日
-                    </button>
-                  ))}
-                <button aria-expanded={expanded} onClick={() => X(!expanded)}>
-                  {expanded ? "收起 ▾" : "展开 ▴"}
-                </button>
-              </div>
-            </div>
-            {expanded && (
-              <div id="memberPlot">
-                <PricePlot
-                  key={member?.code}
-                  name={member?.name ?? ""}
-                  bars={(member ? (series[member.code] ?? []) : []).slice(
-                    -period,
-                  )}
-                />
-              </div>
-            )}
-          </section>
-        </section>
+      <div className="candleTools">
+        <b>日 K</b>
+        <small>成交量</small>
+        <span />
+        {[20, 60].map((n) => (
+          <button key={n} aria-pressed={period === n} onClick={() => Y(n)}>
+            {n} 日
+          </button>
+        ))}
       </div>
+      <div id="memberPlot">
+        <PricePlot
+          volume
+          name={member?.name ?? ""}
+          bars={(member ? (series[member.code] ?? []) : []).slice(-period)}
+        />
+      </div>
+      <PanelHead title="组合属性">
+        <button disabled={!p} onClick={() => edit(false)}>
+          编辑组合
+        </button>
+      </PanelHead>
+      <div className="propHeading">
+        <b>{p?.name ?? "暂无组合"}</b>
+        <select
+          disabled={!p || busy}
+          aria-label="组合状态"
+          value={p?.started ? "on" : "off"}
+          onChange={(e) => track(e.target.value === "on")}
+        >
+          <option value="on">模拟监控</option>
+          <option value="off">研究中</option>
+        </select>
+      </div>
+      <dl className="propertyList cash">
+        <dt>策略</dt>
+        <dd>日线锚点反转</dd>
+        <dt>初始资金</dt>
+        <dd>{p ? money(p.capital) + " 元" : "—"}</dd>
+        <dt>信号确认</dt>
+        <dd>交易日收盘</dd>
+      </dl>
+      <div className="propActions">
+        <button disabled={!p} onClick={() => edit(true)}>
+          策略配置
+        </button>
+        <button disabled={!p} onClick={ledger}>
+          查看台账
+        </button>
+        <button
+          disabled={!p}
+          className="primary"
+          onClick={() => backtest(member?.code ?? "")}
+        >
+          进入组合回测 →
+        </button>
+      </div>
+      {p && (
+        <details className="deskExtra">
+          <summary>策略规则</summary>
+          <p>
+            单只上限 {money(p.cap)}{" "}
+            元　·　收盘突破下跌锚点高点后检查入场过滤，下一交易日开盘模拟买入。
+          </p>
+          <p>
+            首个下跌锚点由阴线收盘跌破前一根阴线最低价形成。此后任意 K
+            线收盘严格跌破当前下跌锚点的最低价，即更新锚点。
+          </p>
+          <p>
+            从买入信号 K 线起，阳线或仅有下影线的平盘线，收盘严格超过此前所有 K
+            线的最高价，才用当天最低价更新卖出锚点。阳线上下影线合计达到实体的 2
+            倍时沿用原锚点，当天最高价仍参与后续比较。
+          </p>
+          <p>
+            跌破卖出锚点或触及 5% 硬止损时退出。回吐保护：
+            {p.giveback ? p.giveback + "%" : "关闭"}。
+          </p>
+          <p>
+            已启用过滤：
+            {filterNames.filter((_, i) => p.filters[i]).join("、") || "无"}
+          </p>
+        </details>
+      )}
     </>
+  );
+  return (
+    <Desk
+      page="library"
+      context="组合目录"
+      inspector={inspector}
+      actions={<button onClick={newPortfolio}>＋ 新建组合</button>}
+    >
+      <PanelHead title="我的组合">
+        <div>
+          <small>{all.length} 个组合</small>
+          <button disabled={!p || busy} onClick={() => p && remove(p)}>
+            删除组合
+          </button>
+        </div>
+      </PanelHead>
+      <div className="catalogRail">
+        <Sheet
+          columns={["组合名称", "状态", "成分数", "当日成分分布　涨 / 平 / 跌"]}
+        >
+          {all.map((a, i) => (
+            <tr
+              key={a.id}
+              className={a.id === p?.id ? "sel" : ""}
+              aria-selected={a.id === p?.id}
+              tabIndex={a.id === p?.id ? 0 : -1}
+              onClick={() => {
+                select(a.id);
+                Q("");
+                C("");
+                O("original");
+              }}
+              onKeyDown={(e) =>
+                stepping(e, (index) => {
+                  select(all[index].id);
+                  Q("");
+                  C("");
+                  O("original");
+                })
+              }
+            >
+              <td>
+                <span
+                  className={"groupIcon group" + (i % 3)}
+                  aria-hidden="true"
+                >
+                  {["▱", "▦", "⊞"][i % 3]}
+                </span>
+                {a.name}
+              </td>
+              <td className={a.started ? "healthyText" : ""}>
+                {a.started ? "模拟监控" : "研究中"}
+              </td>
+              <td>{a.members.length}</td>
+              <td>
+                <Breadth portfolio={a} spot={spot} day={quoteDay} />
+              </td>
+            </tr>
+          ))}
+        </Sheet>
+        {!p && <p className="empty">{loaded ? "暂无组合" : "正在读取组合…"}</p>}
+      </div>
+      <div className="memberTitle">
+        <h3>{p?.name ?? "组合"}　/　成分标的</h3>
+        <small>
+          {query ? rows.length + " / " : ""}
+          {p?.members.length ?? 0} 只
+        </small>
+        <input
+          aria-label="查找成分标的"
+          type="search"
+          placeholder="名称或代码"
+          value={query}
+          onChange={(e) => Q(e.target.value)}
+        />
+      </div>
+      {spot.status && <small className="quoteNotice">{spot.status}</small>}
+      {Object.keys(errors).length > 0 && (
+        <details className="quoteIssue">
+          <summary>行情更新提示 · {Object.keys(errors).length} 项</summary>
+          <button disabled={loading} onClick={reload}>
+            重新获取
+          </button>
+          {Object.entries(errors).map(([k, v]) => (
+            <p key={k}>
+              {k}　{v}
+            </p>
+          ))}
+        </details>
+      )}
+      <div id="memberTable">
+        <Sheet
+          columns={[
+            "证券名称",
+            "代码",
+            "最新价 / 元",
+            {
+              label: "当日涨跌",
+              direction:
+                order === "original"
+                  ? undefined
+                  : order === "high"
+                    ? "descending"
+                    : "ascending",
+              sort: () => O(order === "high" ? "low" : "high"),
+            },
+            "近 20 日走势",
+            "市场",
+          ]}
+        >
+          {rows.map((m) => {
+            const q = spot.quotes[m.code],
+              pct = change(m.code);
+            return (
+              <tr
+                key={m.code}
+                tabIndex={member?.code === m.code ? 0 : -1}
+                className={member?.code === m.code ? "sel" : ""}
+                aria-selected={member?.code === m.code}
+                onClick={() => C(m.code)}
+                onKeyDown={(e) => stepping(e, (i) => C(rows[i].code))}
+                title={q?.at}
+              >
+                <td>{m.name}</td>
+                <td className="ticker">{m.code}</td>
+                <td>{q ? px(q.price) : "—"}</td>
+                <td className={color(pct ?? 0)}>
+                  {pct === null ? "—" : signed(pct) + "%"}
+                </td>
+                <td>
+                  <Trace
+                    values={(series[m.code] ?? [])
+                      .slice(-20)
+                      .map((b) => b.close)}
+                  />
+                </td>
+                <td>{/^[569]/.test(m.code) ? "沪市" : "深市"}</td>
+              </tr>
+            );
+          })}
+        </Sheet>
+        {!rows.length && (
+          <p className="empty">{query ? "没有匹配的标的" : "暂无成分标的"}</p>
+        )}
+      </div>
+      <div className="deskStatus">
+        前复权日线　
+        {asofs.length ? asofs.join(" / ") : loading ? "读取中…" : "暂无日线"}
+      </div>
+    </Desk>
   );
 }

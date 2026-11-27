@@ -1,0 +1,641 @@
+:root {
+  --base: #191c1f;
+  --pane: #1b1e21;
+  --bar: #292d30;
+  --sep: #373d41;
+  --muted: #a0a7ad;
+  --ink: #e6e8eb;
+  --hot: #e9b67e;
+  --selection: #323232;
+  --positive: #f38e90;
+  --negative: #7ec6ac;
+}
+#root {
+  grid-template-columns: 74px minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr) 25px;
+}
+#root > main {
+  grid-column: 2;
+  grid-row: 1;
+}
+#root > footer {
+  grid-column: 1/-1;
+  background: #232629;
+  padding: 0 12px;
+  color: #a6adb2;
+  font-size: 10px;
+  gap: 14px;
+}
+.connectionState {
+  padding: 2px 0;
+  background: none;
+  border: 0;
+  font-size: 11px;
+  color: inherit;
+}
+.connectionState i {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  margin-right: 6px;
+  border-radius: 50%;
+  background: #998075;
+}
+.connectionState .healthy {
+  background: #86bea2;
+}
+.deskRail {
+  background: #222528;
+  border-right: 1px solid #101214;
+  text-align: center;
+  grid-area: 1/1;
+}
+.deskRail > img {
+  width: 41px;
+  height: 41px;
+  margin: 14px auto 19px;
+}
+.deskRail nav {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.deskRail button {
+  display: grid;
+  justify-items: center;
+  gap: 6px;
+  padding: 12px 0;
+  background: none;
+  color: #a6a9ad;
+  border: 0;
+  border-left: 3px solid transparent;
+  border-radius: 0;
+  font-size: 11px;
+}
+.deskRail button:hover {
+  background: #2d3033;
+}
+.deskRail button[aria-current="page"] {
+  background: #35312d;
+  color: #fac381;
+  border-left-color: #e4a663;
+}
+.deskIcon {
+  height: 20px;
+  width: 20px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.65;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.homePage,
+.libraryPage,
+.desk {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+  flex: 1;
+}
+.deskTools {
+  display: flex;
+  align-items: center;
+  gap: 13px;
+  padding: 0 16px;
+  height: 48px;
+  flex: none;
+  background: #25282b;
+  border-bottom: 1px solid var(--sep);
+}
+.deskTools h1 {
+  font-size: 16px;
+  white-space: nowrap;
+}
+.deskTools > small {
+  padding-left: 13px;
+  border-left: 1px solid #484c50;
+}
+.deskActions {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.detailToggle {
+  display: inline-flex;
+  gap: 5px;
+  align-items: center;
+}
+.detailToggle .deskIcon {
+  width: 14px;
+  height: 14px;
+}
+.deskSplit {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 5px clamp(280px, 29%, 380px);
+  flex: 1;
+  min-height: 0;
+}
+.desk-library .deskSplit {
+  grid-template-columns: minmax(0, 1fr) 5px 31%;
+}
+.desk-research .deskSplit {
+  grid-template-columns: minmax(0, 1fr) 5px 54%;
+}
+.deskSplit.single {
+  grid-template-columns: minmax(0, 1fr);
+}
+.deskLeft,
+.deskRight {
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+  scrollbar-width: thin;
+}
+.deskLeft {
+  background: #1b1e21;
+  display: flex;
+  flex-direction: column;
+}
+.deskRight {
+  background: #212427;
+}
+.splitter {
+  background: #111416;
+  border-inline: 1px solid #363a3e;
+}
+.splitter:after {
+  display: none;
+}
+.splitter:hover,
+.splitter:focus-visible {
+  background: #a88861;
+}
+.desk .panelHead,
+.desk .spread {
+  height: 36px;
+  min-height: 36px;
+  padding: 0 15px;
+  background: var(--bar);
+  border-bottom: 1px solid var(--sep);
+}
+.desk .panelHead h3,
+.desk .spread h3 {
+  font-size: 12px;
+}
+.desk .panelHead h3:before,
+.desk .spread h3:before {
+  content: "";
+  display: inline-block;
+  width: 3px;
+  height: 11px;
+  background: #c49a6e;
+  margin-right: 8px;
+  vertical-align: -1px;
+}
+.desk small {
+  font-size: 11px;
+}
+.desk .panelHead > div {
+  align-items: center;
+}
+.desk .sheet {
+  margin: 0;
+}
+.desk .sheet table {
+  font-size: 12px;
+}
+.desk .sheet td,
+.desk .sheet th {
+  padding: 8px 10px;
+}
+.desk .sheet td:not(:first-child) {
+  font-family: Menlo, Consolas, monospace;
+  font-variant-numeric: tabular-nums;
+}
+.desk .sheet td:first-child,
+.desk .sheet th:first-child {
+  padding-left: 15px;
+}
+.desk .sheet tr.total {
+  background: #25292d;
+}
+.total td {
+  font-weight: 600;
+}
+.trace {
+  width: 68px;
+  height: 22px;
+  vertical-align: middle;
+}
+.monitorTable,
+.catalogRail {
+  max-height: 39%;
+  overflow: auto;
+  flex: none;
+  min-height: 95px;
+  border-bottom: 4px solid #111416;
+}
+.deskRight .sheet tr {
+  background: transparent;
+}
+.todaySignals {
+  min-height: 125px;
+  max-height: 45%;
+  overflow: auto;
+  border-bottom: 4px solid #111416;
+}
+.signalItem {
+  padding: 16px;
+  border-bottom: 1px solid var(--sep);
+}
+.signalItem strong {
+  font-size: 15px;
+}
+.signalItem > small {
+  display: block;
+  margin: 5px 0 14px;
+}
+.signalFlag {
+  display: inline-block;
+  border: 1px solid currentColor;
+  border-radius: 3px;
+  padding: 2px 6px;
+  margin-right: 8px;
+  font-size: 11px;
+}
+.signalItem summary,
+.deskExtra summary,
+.equityMore > summary,
+.reportStats > summary {
+  cursor: pointer;
+  color: #d8b384;
+  font-size: 12px;
+}
+.propertyList {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 9px;
+  margin: 10px 0;
+  font-size: 12px;
+}
+.propertyList dt {
+  color: var(--muted);
+}
+.propertyList dd {
+  margin: 0;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.cash,
+.deskExtra,
+.logRows .empty {
+  margin: 12px 15px;
+}
+.subCode {
+  display: block;
+  font:
+    10px Menlo,
+    monospace;
+}
+.desk .sheet .subCode {
+  margin: 3px 0 0;
+}
+.dockTabs,
+.candleTools,
+.memberTitle,
+.quoteTop,
+.propHeading,
+.propActions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.dockTabs {
+  padding: 0 9px;
+  background: #262a2d;
+  border-bottom: 1px solid var(--sep);
+}
+.dockTabs button,
+.candleTools button {
+  background: none;
+  border: 0;
+  border-radius: 0;
+  color: var(--muted);
+  padding: 8px;
+}
+.dockTabs button[aria-pressed="true"] {
+  border-bottom: 2px solid #d7a169;
+  color: #f3d1a4;
+}
+.researchchart,
+.chartEmpty {
+  display: flex;
+  flex-direction: column;
+  padding: 0;
+  flex: 1;
+  min-height: 240px;
+}
+.researchchart .equityPlot {
+  flex: 1;
+  min-height: 110px;
+  height: auto;
+}
+.comparisonMetrics {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 14px;
+  margin: 0;
+  padding: 12px 15px 6px;
+  background: none;
+  border: 0;
+}
+.comparisonMetrics > div {
+  display: flex;
+  align-items: baseline;
+  gap: 5px;
+}
+.comparisonMetrics b {
+  font:
+    550 12px Menlo,
+    monospace;
+  color: #e4e5e2;
+}
+.strategyKey:before {
+  border-top: 2px solid #e9b67e;
+}
+.indexKey:before {
+  border-top: 2px solid #829bb4;
+}
+.researchchart .hint,
+.indexStatus,
+#holdingCaption {
+  margin: 0;
+  padding: 4px 13px;
+  font-size: 11px;
+}
+.equityMore {
+  padding: 3px 13px;
+}
+.gridLine {
+  stroke: #32363a;
+}
+.desk .primary {
+  background: #35312d;
+  color: #f1c993;
+  border-color: #655341;
+}
+.desk-library .deskLeft {
+  overflow: hidden;
+}
+.memberTitle {
+  background: #292d30;
+  padding: 6px 15px;
+  min-height: 40px;
+  border-bottom: 1px solid var(--sep);
+  flex: none;
+}
+.memberTitle input {
+  margin-left: auto;
+  width: 135px;
+  background: #1b1f22;
+}
+#memberTable {
+  flex: 1;
+  min-height: 70px;
+  overflow: auto;
+}
+#memberTable .sheet {
+  overflow: visible;
+}
+#memberTable .trace {
+  width: 82px;
+  height: 20px;
+}
+.desk-library .sheet td {
+  padding-block: 6px;
+}
+.groupIcon {
+  display: inline-grid;
+  place-items: center;
+  width: 23px;
+  height: 23px;
+  margin-right: 9px;
+  border-radius: 3px;
+  color: #e4b780;
+  background: #43382e;
+  font-size: 16px;
+}
+.group1 {
+  color: #9fb3ca;
+  background: #2e3740;
+}
+.group2 {
+  color: #a9b7ab;
+  background: #353c37;
+}
+.healthyText {
+  color: #8ac4a5;
+}
+.breadth {
+  display: flex;
+  justify-content: flex-end;
+  gap: 9px;
+  align-items: center;
+}
+.breadth > span {
+  display: flex;
+  width: 82px;
+  height: 4px;
+  gap: 1px;
+}
+.breadth i:nth-child(1) {
+  background: #cb8380;
+}
+.breadth i:nth-child(2) {
+  background: #727a80;
+}
+.breadth i:nth-child(3) {
+  background: #6ea591;
+}
+.breadth small {
+  min-width: 70px;
+}
+.quoteTop,
+.propHeading,
+.propActions {
+  justify-content: space-between;
+  padding: 13px 15px 7px;
+}
+.quoteTop strong {
+  font-size: 18px;
+}
+.quoteTop > div:last-child {
+  text-align: right;
+}
+.quoteTop small {
+  display: block;
+  margin-top: 3px;
+}
+.candleTools {
+  padding: 0 12px;
+}
+.candleTools span {
+  flex: 1;
+}
+.candleTools button {
+  padding: 3px 7px;
+}
+.candleTools button[aria-pressed="true"] {
+  color: #efc48c;
+  background: #3c3935;
+}
+#memberPlot {
+  height: 195px;
+  display: flex;
+  flex-direction: column;
+  padding: 4px 8px;
+  background: #191c1f;
+  overflow: hidden;
+}
+#memberPlot svg {
+  height: 148px;
+  min-height: 0;
+  flex: 1;
+}
+#memberPlot .candleReadout {
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: 8px;
+  padding: 2px 0;
+  min-height: 20px;
+  font-size: 10px;
+}
+.propActions {
+  flex-wrap: wrap;
+  border-top: 1px solid var(--sep);
+  justify-content: flex-end;
+}
+.deskStatus {
+  font-size: 11px;
+  color: var(--muted);
+  padding: 5px 12px;
+  border-top: 1px solid var(--sep);
+}
+#poolPane,
+#stockPane {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  overflow: auto;
+}
+#poolPane > .researchchart {
+  flex: 1;
+  min-height: 230px;
+}
+.performance {
+  padding: 0;
+  flex: 0 1 32%;
+  min-height: 100px !important;
+}
+.performance h3,
+.fillLedger .panelHead,
+.tradeTitle {
+  padding: 9px 15px;
+  background: var(--bar);
+  border-bottom: 1px solid var(--sep);
+}
+.reportStats {
+  padding: 6px 12px;
+}
+.reportStats[open] {
+  max-height: 30%;
+  overflow: auto;
+  flex: none;
+}
+.tradeTitle,
+.tradeStrip,
+.chartHead {
+  flex: none;
+}
+.tradeTitle {
+  height: 36px;
+}
+.tradeStrip,
+.chartHead {
+  padding: 4px 12px;
+}
+.fillResult b {
+  font-size: 14px;
+}
+.tradeCanvas {
+  padding: 0 5px;
+  flex: 0 0 auto;
+  max-height: 63%;
+  overflow: auto;
+}
+.tradeCanvas .annotated,
+.tradeCanvas .pricePlot {
+  height: clamp(150px, 27vh, 250px);
+}
+.stageDeck {
+  min-height: 0;
+  padding: 0;
+}
+.stageTabs button {
+  padding: 3px;
+}
+.stageReadout {
+  min-height: 0;
+  padding: 5px;
+}
+.fillLedger {
+  flex: 1;
+  min-height: 115px;
+}
+.desk-research .sheet td,
+.desk-research .sheet th {
+  padding: 6px;
+  font-size: 12px;
+}
+@media (max-width: 1080px) {
+  #root {
+    grid-template-columns: 61px minmax(0, 1fr);
+  }
+  .deskTools {
+    padding-inline: 10px;
+    gap: 6px;
+  }
+  .deskTools > small {
+    font-size: 10px;
+  }
+  .desk-library .deskSplit {
+    grid-template-columns: minmax(0, 1fr) 5px 285px;
+  }
+  .breadth > span {
+    width: 42px;
+  }
+  .desk .sheet td,
+  .desk .sheet th {
+    padding-inline: 6px;
+  }
+  .desk .trace,
+  #memberTable .trace {
+    width: 48px;
+  }
+  .desk-research .deskTools > small {
+    display: none;
+  }
+  .desk-research .deskActions {
+    gap: 3px;
+  }
+  .desk-research .deskActions button,
+  .desk-research .deskActions select {
+    padding-inline: 5px;
+  }
+  .deskSplit.single {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

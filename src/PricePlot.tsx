@@ -28,6 +28,7 @@ export function PricePlot({
   marked,
   name,
   onView,
+  volume = false,
 }: {
   bars: Bar[];
   labels?: Evidence[];
@@ -35,6 +36,7 @@ export function PricePlot({
   marked?: string;
   name: string;
   onView?: ChangeView;
+  volume?: boolean;
 }) {
   const [hover, setHover] = useState<string | null>(null);
   const svg = useRef<SVGSVGElement>(null);
@@ -44,9 +46,9 @@ export function PricePlot({
   }, [onView, hasBars]);
   if (!bars.length) return <p className="empty">暂无可用日线</p>;
   const annotated = labels.length > 0,
-    top = annotated ? 72 : 20,
-    bottom = annotated ? 248 : 157,
-    height = annotated ? 340 : 192;
+    top = annotated ? 42 : 20,
+    bottom = annotated ? 230 : volume ? 127 : 157,
+    height = annotated ? 270 : 192;
   const min = Math.min(...bars.map((b) => b.low)),
     max = Math.max(...bars.map((b) => b.high));
   const margin = min === max ? Math.max(0.001, min * 0.005) : 0,
@@ -73,10 +75,11 @@ export function PricePlot({
       ),
     );
   };
+  const maxVolume = volume ? Math.max(1, ...bars.map((b) => b.volume)) : 1;
   const bodyWidth = Math.max(1, ((right - left) / bars.length) * 0.6);
   return (
     <>
-      <CandleReadout bar={selected} />
+      {!volume && <CandleReadout bar={selected} />}
       <svg
         ref={svg}
         className={"pricePlot" + (annotated ? " annotated" : "")}
@@ -126,6 +129,16 @@ export function PricePlot({
                 : "#40c697";
           return (
             <g key={b.date}>
+              {volume && (
+                <rect
+                  x={x(i) - bodyWidth / 2}
+                  y={163 - (26 * b.volume) / maxVolume}
+                  width={bodyWidth}
+                  height={(26 * b.volume) / maxVolume}
+                  fill={c}
+                  opacity=".65"
+                />
+              )}
               {marked === b.date && (
                 <rect
                   x={x(i) - bodyWidth}
@@ -171,52 +184,34 @@ export function PricePlot({
         {labels.map((n, i) => {
           const index = bars.findIndex((b) => b.date === n.date);
           if (index < 0) return null;
-          const lx = i < 2 ? 59 : 475,
-            upper = i % 2 === 0,
-            ly = upper ? 3 : 263,
-            bx = x(index),
-            by = y(n.price),
-            anchorX = Math.max(lx + 15, Math.min(lx + 318, bx));
+          const bx = x(index),
+            by = y(n.price);
+          const upper = i === 0 || i === 3;
+          const ly = upper ? (i === 0 ? 26 : 12) : i === 1 ? 249 : 235;
+          const text = {
+            anchor: "锚点",
+            signal: "信号",
+            buy: "买",
+            sell: "卖",
+          }[n.id];
           return (
             <g key={n.id} className="evidenceLabel">
-              <title>{n.detail}</title>
+              <title>
+                {n.title}　{n.date}　{n.detail}
+              </title>
               <path
-                d={`M${anchorX} ${upper ? ly + 48 : ly} L${bx} ${by + (upper ? -9 : 9)} V${by}`}
+                d={`M${bx} ${by}V${ly + (upper ? 2 : -11)}`}
                 stroke={n.color}
-                opacity=".8"
-                fill="none"
+                strokeDasharray="3 3"
               />
-              <circle
-                cx={bx}
-                cy={by}
-                r="4.2"
-                strokeWidth="2"
-                stroke={n.color}
-                fill="#191c23"
-              />
-              <rect
-                x={lx}
+              <circle cx={bx} cy={by} r="3" fill={n.color} />
+              <text
+                x={bx}
                 y={ly}
-                width="333"
-                height="48"
-                rx="5"
-                fill="#191c23"
-                stroke={n.color}
-                strokeOpacity=".6"
-              />
-              <text
-                x={lx + 10}
-                y={ly + 18}
-                style={{ fill: n.color, fontSize: 16, fontWeight: 600 }}
+                textAnchor="middle"
+                style={{ fill: n.color, fontSize: 14 }}
               >
-                {n.title}　{n.date}
-              </text>
-              <text
-                x={lx + 10}
-                y={ly + 37}
-                style={{ fill: "#e1e8eb", fontSize: 15 }}
-              >
-                {n.caption}
+                {text}
               </text>
             </g>
           );
@@ -235,6 +230,7 @@ export function PricePlot({
           {last}
         </text>
       </svg>
+      {volume && <CandleReadout bar={selected} />}
     </>
   );
 }
