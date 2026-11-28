@@ -1,3 +1,4 @@
+import { marketClass } from "./marketColors";
 import { useEffect, useState } from "react";
 import { invoke } from "./api";
 import { px } from "./types";
@@ -80,7 +81,10 @@ export function SpotPrice({ feed, code }: { feed: SpotFeed; code: string }) {
     session(feed.now) &&
     feed.now - Date.parse(q.at.replace(" ", "T") + "+08:00") > 90000;
   return (
-    <span className="spotPrice" title={"腾讯行情 · 北京时间 " + q.at}>
+    <span
+      className={"spotPrice " + marketClass(q.previous ? q.price - q.previous : null)}
+      title={"腾讯行情 · 北京时间 " + q.at}
+    >
       {px(q.price)}
       <small>
         {day === q.at.slice(0, 10) ? q.at.slice(11) : q.at.slice(0, 10)}

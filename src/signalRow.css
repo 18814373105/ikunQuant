@@ -29,12 +29,10 @@ button.daySignalRow[aria-expanded="true"] {
   border-radius: 3px;
 }
 .signalBadge.buy {
-  background: #513834;
-  color: #f0a19a;
+  background: color-mix(in srgb, var(--market-up) 10%, transparent);
 }
 .signalBadge.sell {
-  background: #2c413b;
-  color: #a0cdb7;
+  background: color-mix(in srgb, var(--market-down) 10%, transparent);
 }
 .signalInstrument {
   flex: 1;

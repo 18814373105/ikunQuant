@@ -1,0 +1,10 @@
+/* Financial signs take precedence over a component's default text color. */
+:root .market-up, :root .buy {
+  color: var(--market-up);
+}
+:root .market-down, :root .sell {
+  color: var(--market-down);
+}
+:root .market-flat {
+  color: var(--market-flat);
+}

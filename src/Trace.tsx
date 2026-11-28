@@ -1,3 +1,5 @@
+import { marketClass } from "./marketColors";
+
 export function Trace({ values }: { values: number[] }) {
   if (!values.length) return <>—</>;
   const min = Math.min(...values),
@@ -8,7 +10,7 @@ export function Trace({ values }: { values: number[] }) {
   ]);
   return (
     <svg
-      className={"trace " + (values.at(-1)! >= values[0] ? "gain" : "loss")}
+      className={"trace " + marketClass(values.at(-1)! - values[0])}
       viewBox="0 0 84 24"
       aria-hidden="true"
     >

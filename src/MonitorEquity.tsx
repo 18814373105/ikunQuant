@@ -1,8 +1,9 @@
+import { marketClass } from "./marketColors";
 import { useState } from "react";
 import { EquityReview } from "./EquityReview";
 import { shanghaiDay } from "./monitorSignals";
 import { PanelHead, signed } from "./Sheets";
-import { color, money, type Monitor } from "./types";
+import { money, type Monitor } from "./types";
 
 export function MonitorEquity({
   monitor,
@@ -92,13 +93,13 @@ export function MonitorEquity({
         </div>
         <div>
           <dt>累计收益 / 元</dt>
-          <dd className={gain === null ? "muted" : color(gain)}>
+          <dd className={gain === null ? "muted" : marketClass(gain)}>
             {gain === null ? "—" : signed(gain)}
           </dd>
         </div>
         <div>
           <dt>收益率</dt>
-          <dd className={gain === null ? "muted" : color(gain)}>
+          <dd className={gain === null ? "muted" : marketClass(gain)}>
             {gain !== null && capital
               ? signed((100 * gain) / capital) + "%"
               : "—"}

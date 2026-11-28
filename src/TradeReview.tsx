@@ -1,3 +1,4 @@
+import { marketClass, marketColors } from "./marketColors";
 import { returnPct, type TradeColumn, type TradeSort } from "./tradeSort";
 import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import { PricePlot, type Evidence, type PriceLevel } from "./PricePlot";
@@ -6,7 +7,6 @@ import {
   type Portfolio,
   type Trade,
   cname,
-  color,
   pnl,
   px,
   money,
@@ -56,7 +56,7 @@ function evidence(
       title: "模拟买入",
       date: t.bought,
       price: t.price,
-      color: "#ff727c",
+      color: marketColors.up,
       caption: "开盘 " + px(t.price),
       detail: `${t.bought} 按开盘价 ${px(t.price)} 模拟买入 ${t.qty.toLocaleString()} 股 / 份，成交额 ¥${money(t.price * t.qty)}，买前现金 ¥${money(t.available)}。`,
     },
@@ -91,7 +91,7 @@ function evidence(
       title: "模拟卖出",
       date: t.sold,
       price: t.exit,
-      color: "#40c697",
+      color: marketColors.down,
       caption: "收盘 " + px(t.exit) + " · " + why,
       detail: `${why}。收盘 ${px(t.exit)} ${t.reason === "ANCHOR" ? "<" : "≤"} ${px(threshold)}（${rule}）。${nextAnchor}`,
     });
@@ -99,7 +99,7 @@ function evidence(
       from: t.reason === "ANCHOR" ? t.exit_anchor.date : t.bought,
       to: t.sold,
       price: threshold,
-      color: "#40c697",
+      color: marketColors.down,
     });
   }
   return { steps, levels };
@@ -216,7 +216,7 @@ export function TradeReview({
           <small>
             本笔{t ? (t.sold ? "已实现盈亏" : "期末浮动盈亏") : "盈亏"} / 元
           </small>
-          <b className={t ? color(pnl(t)) : ""}>{t ? signed(pnl(t)) : "—"}</b>
+          <b className={t ? marketClass(pnl(t)) : ""}>{t ? signed(pnl(t)) : "—"}</b>
         </div>
         <div className="tradeNav">
           <button
@@ -366,9 +366,9 @@ export function TradeReview({
                   <td>{x.sold ?? "持仓中"}</td>
                   <td>{x.sold ? px(x.exit) : "—"}</td>
                   <td>{x.qty}</td>
-                  <td className={color(profit)}>{signed(profit)}</td>
+                  <td className={marketClass(profit)}>{signed(profit)}</td>
                   <td
-                    className={color(profit)}
+                    className={marketClass(profit)}
                     title={x.sold ? "已实现收益率" : "期末浮动收益率"}
                   >
                     {signed(returnPct(x))}%

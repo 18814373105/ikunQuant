@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type PointerEvent } from "react";
 import { bindChartGestures, type ChangeView } from "./chartGestures";
 import { type Bar } from "./types";
-import { candleColor } from "./candleColors";
+import { marketColors, marketDirection } from "./marketColors";
 import { CandleReadout } from "./CandleReadout";
 
 export type Evidence = {
@@ -122,10 +122,9 @@ export function PricePlot({
           </g>
         ))}
         {bars.map((b, i) => {
-          const rising = b.close > b.open;
-          const flat = b.close === b.open;
-          const color = candleColor(b);
-          const fill = rising ? "none" : color;
+          const direction = marketDirection(b.close - b.open);
+          const color = marketColors[direction];
+          const fill = direction === "up" ? "none" : color;
           const cx = x(i);
           const bodyTop = y(Math.max(b.open, b.close));
           const bodyBottom = y(Math.min(b.open, b.close));
@@ -156,7 +155,7 @@ export function PricePlot({
                 d={`M${cx} ${y(b.high)}V${bodyTop} M${cx} ${bodyBottom}V${y(b.low)}`}
                 vectorEffect="non-scaling-stroke"
               />
-              {flat ? (
+              {direction === "flat" ? (
                 <path
                   d={`M${cx - bodyWidth / 2} ${bodyTop}h${bodyWidth}`}
                   vectorEffect="non-scaling-stroke"
