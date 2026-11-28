@@ -245,10 +245,9 @@ mod tests {
             w: 1440,
             h: 876,
         };
-        assert_eq!(
-            place(icon, area, WIDTH as i32, HEIGHT as i32, 4),
-            PhysicalPosition::new(-380, 28)
-        );
+        let panel = place(icon, area, WIDTH as i32, HEIGHT as i32, 4);
+        assert_eq!(panel.x + WIDTH as i32, area.x + area.w);
+        assert_eq!(panel.y - (icon.y + icon.h), 4);
         let area = Bounds {
             x: 0,
             y: 0,
@@ -261,9 +260,8 @@ mod tests {
             w: 32,
             h: 32,
         };
-        assert_eq!(
-            place(icon, area, WIDTH as i32, HEIGHT as i32, 4),
-            PhysicalPosition::new(1540, 628)
-        );
+        let panel = place(icon, area, WIDTH as i32, HEIGHT as i32, 4);
+        assert_eq!(panel.x + WIDTH as i32, area.x + area.w);
+        assert_eq!(icon.y - (panel.y + HEIGHT as i32), 4);
     }
 }
