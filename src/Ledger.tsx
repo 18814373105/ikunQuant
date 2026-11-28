@@ -7,6 +7,7 @@ import {
   cname,
   color,
   eventSide,
+  eventLabel,
   pnl,
   px,
   reason,
@@ -52,7 +53,7 @@ export function Ledger({
       </button>
       <div className="heading">
         <h1>{p.name}</h1>
-        <small>{p.started ? "跟踪中" : "研究中"}　·　模拟记账</small>
+        <small>{p.started ? "监控中" : "研究中"}</small>
       </div>
       <p className="muted">
         {monitor?.asof ? "权益截至 " + monitor.asof : "暂无本轮估值快照"}
@@ -63,7 +64,7 @@ export function Ledger({
             ["期末权益", equity],
             ["本轮收益", profit],
             ["持仓市值", held],
-            ["账面现金", cash],
+            ["可用现金", cash],
           ].map(([name, v]) => (
             <div key={name}>
               <small>{name}</small>
@@ -151,7 +152,7 @@ export function Ledger({
               >
                 {["全部", "买点成立", "模拟买入", "卖点成立", "模拟卖出"].map(
                   (v) => (
-                    <option key={v}>{v}</option>
+                    <option key={v} value={v}>{eventLabel(v)}</option>
                   ),
                 )}
               </select>
@@ -165,7 +166,7 @@ export function Ledger({
               >
                 <summary>
                   <time>{e.day}</time>
-                  <b className={eventSide(e.kind)}>{e.kind}</b>
+                  <b className={eventSide(e.kind)}>{eventLabel(e.kind)}</b>
                   <span>
                     {cname(p, e.code)} <small>{e.code}</small>
                   </span>

@@ -211,7 +211,7 @@ export function Library({
           value={p?.started ? "on" : "off"}
           onChange={(e) => track(e.target.value === "on")}
         >
-          <option value="on">模拟监控</option>
+          <option value="on">监控中</option>
           <option value="off">研究中</option>
         </select>
       </div>
@@ -228,7 +228,7 @@ export function Library({
           策略配置
         </button>
         <button disabled={!p} onClick={ledger}>
-          查看台账
+          持仓与日志
         </button>
         <button
           disabled={!p}
@@ -243,7 +243,7 @@ export function Library({
           <summary>策略规则</summary>
           <p>
             单只上限 {money(p.cap)}{" "}
-            元　·　收盘突破下跌锚点高点后检查入场过滤，下一交易日开盘模拟买入。
+            元　·　收盘突破下跌锚点高点后检查入场过滤，买点成立后按下一交易日开盘价跟踪。
           </p>
           <p>
             首个下跌锚点由阴线收盘跌破前一根阴线最低价形成。此后任意 K
@@ -308,7 +308,7 @@ export function Library({
             >
               <td>{a.name}</td>
               <td className={a.started ? "healthyText" : ""}>
-                {a.started ? "模拟监控" : "研究中"}
+                {a.started ? "监控中" : "研究中"}
               </td>
               <td>{a.members.length}</td>
               <td>

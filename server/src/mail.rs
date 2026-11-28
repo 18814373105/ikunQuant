@@ -77,7 +77,7 @@ pub fn enqueue(tx: &Transaction<'_>, p: &Portfolio, round: &str, e: &Event) -> R
         "GIVEBACK" => "盈利回吐",
         other => other,
     };
-    let body=format!("{}\n组合：{}\n标的：{} {}\n交易日：{}\n信号收盘价：{:.3}\n依据：{}\n策略提醒，仅作模拟研究。",action,p.name,name,e.code,e.day,e.price,reason);
+    let body=format!("{}\n组合：{}\n标的：{} {}\n交易日：{}\n信号收盘价：{:.3}\n依据：{}",action,p.name,name,e.code,e.day,e.price,reason);
     tx.execute(
         "INSERT INTO mail_outbox(portfolio,round,day,code,kind,subject,body) VALUES(?,?,?,?,?,?,?)",
         params![p.id, round, e.day, e.code, e.kind, subject, body],

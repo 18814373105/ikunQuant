@@ -182,7 +182,7 @@ export function Research({
       )}
       <Desk
         page="research"
-        context="历史模拟"
+        context="历史回测"
         actions={actions}
         inspector={
           <section id="stockPane">

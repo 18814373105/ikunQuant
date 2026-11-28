@@ -85,7 +85,10 @@ export const reason = (v: string) =>
     ANCHOR: "阴线跌破卖出锚点",
     HARD_STOP: "触及 5% 硬止损",
     GIVEBACK: "触发回吐保护",
-  })[v] ?? v;
+  })[v] ?? v.replace("开盘模拟买入", "开盘买入");
+
+export const eventLabel = (kind: string) =>
+  ({ 模拟买入: "开盘买入", 模拟卖出: "收盘卖出" })[kind] ?? kind;
 export const pnl = (t: Trade) => ((t.sold ? t.exit : t.mark) - t.price) * t.qty;
 export const cname = (p: Portfolio, code: string) =>
   p.members.find((m) => m.code === code)?.name ?? code;

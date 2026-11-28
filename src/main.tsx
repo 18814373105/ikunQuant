@@ -436,7 +436,7 @@ function App() {
                 <p>
                   {entry.day === shanghaiDay.format(new Date())
                     ? "信号日收盘确认，下一交易日可买入。"
-                    : "当日收盘确认的历史买点。"}模拟记账按信号后下一交易日开盘价计算。
+                    : "当日收盘确认的历史买点。"}
                 </p>
               )}
               <p>
@@ -466,7 +466,7 @@ function App() {
             : "暂无监控组合"}
         </span>
         <span className="push">
-          {busy ? "后台任务进行中" : "模拟记账　│　北京时间"}
+          {busy ? "后台任务进行中" : "北京时间"}
         </span>
       </footer>
       {deleteTarget && (

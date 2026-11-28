@@ -21,6 +21,7 @@ import {
   reason,
   px,
   eventSide,
+  eventLabel,
 } from "./types";
 
 export function Dashboard({
@@ -92,7 +93,7 @@ export function Dashboard({
           disabled={!selected}
           onClick={() => selected && ledger(selected.portfolio.id)}
         >
-          查看台账
+          持仓与日志
         </button>
       </PanelHead>
       <div className="dockTabs">
@@ -147,7 +148,7 @@ export function Dashboard({
             <details className="record" key={i}>
               <summary>
                 {e.day}　{selected && cname(selected.portfolio, e.code)}　
-                <b className={eventSide(e.kind)}>{e.kind}</b>
+                <b className={eventSide(e.kind)}>{eventLabel(e.kind)}</b>
               </summary>
               <p>
                 {reason(e.why)}　{px(e.price)} {e.qty ? "× " + e.qty : ""}

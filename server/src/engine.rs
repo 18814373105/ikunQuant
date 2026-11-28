@@ -163,7 +163,7 @@ pub fn replay(
                 "模拟买入",
                 b.open,
                 qty,
-                &format!("{} 收盘确认，下一交易日开盘模拟买入", signal.date),
+                &format!("{} 收盘确认，下一交易日开盘买入", signal.date),
             ));
             trades.push(t);
         }

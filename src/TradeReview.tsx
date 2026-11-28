@@ -49,16 +49,16 @@ function evidence(
       price: t.signal.close,
       color: "#c0a3ff",
       caption: "阳线收 " + px(t.signal.close),
-      detail: `${t.signal.date} 阳线收盘 ${px(t.signal.close)}，高于锚点 ${px(t.anchor.high)}。过滤通过，下一交易日可买入，模拟成交价取当日开盘价。`,
+      detail: `${t.signal.date} 阳线收盘 ${px(t.signal.close)}，高于锚点 ${px(t.anchor.high)}。过滤通过，按下一交易日开盘价买入。`,
     },
     {
       id: "buy",
-      title: "模拟买入",
+      title: "开盘买入",
       date: t.bought,
       price: t.price,
       color: "#ff727c",
       caption: "开盘 " + px(t.price),
-      detail: `${t.bought} 按开盘价 ${px(t.price)} 模拟买入 ${t.qty.toLocaleString()} 股 / 份，成交额 ¥${money(t.price * t.qty)}，买前现金 ¥${money(t.available)}。`,
+      detail: `${t.bought} 按开盘价 ${px(t.price)} 买入 ${t.qty.toLocaleString()} 股 / 份，成交额 ¥${money(t.price * t.qty)}，买前现金 ¥${money(t.available)}。`,
     },
   ];
   const levels = [
@@ -88,7 +88,7 @@ function evidence(
       : ` 同日形成下一轮下跌锚点，突破价 ${px(t.exit_day_entry_anchor_high)}。`;
     steps.push({
       id: "sell",
-      title: "模拟卖出",
+      title: "收盘卖出",
       date: t.sold,
       price: t.exit,
       color: "#40c697",
@@ -289,14 +289,7 @@ export function TradeReview({
                   onClick={() => focusStage(n)}
                 >
                   <small>{n.date.slice(5)}</small>
-                  {
-                    {
-                      anchor: "下跌锚点",
-                      signal: "买入信号",
-                      buy: "开盘买入",
-                      sell: "收盘卖出",
-                    }[n.id]
-                  }
+                  {n.title}
                 </button>
               ))}
             </div>
@@ -307,7 +300,7 @@ export function TradeReview({
         )}
       </section>
       <section className="fillLedger">
-        <PanelHead title="模拟成交">
+        <PanelHead title="回测成交">
           <small>{trades.length} 笔</small>
         </PanelHead>
 
@@ -379,7 +372,7 @@ export function TradeReview({
           </Sheet>
           {!trades.length && (
             <p className="empty">
-              {r ? "该标的在本次回测区间内没有模拟成交。" : "暂无成交记录"}
+              {r ? "该标的在本次回测区间内无成交记录。" : "暂无成交记录"}
             </p>
           )}
         </div>
