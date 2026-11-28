@@ -1050,20 +1050,6 @@ main[data-view="signal"] article {
   padding: 16px;
   margin: 0;
 }
-#holdingCaption {
-  color: #a5cbd0;
-  font-size: 11px;
-  padding: 3px 0;
-}
-#holdingCaption::before {
-  content: "";
-  display: inline-block;
-  width: 13px;
-  height: 3px;
-  vertical-align: middle;
-  background: #93c7ce;
-  margin-right: 5px;
-}
 @media (max-width: 1050px) {
   .tradeStrip {
     flex-wrap: wrap;

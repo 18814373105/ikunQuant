@@ -211,7 +211,6 @@ export function Research({
             <EquityReview
               key={r.checked}
               r={r}
-              trade={chosen}
               onTrade={(t) => {
                 C(t.code);
                 setBuyDate(t.bought);

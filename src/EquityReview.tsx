@@ -13,7 +13,6 @@ import { invoke } from "./api";
 import { PanelHead, signed } from "./Sheets";
 export function EquityReview({
   r,
-  trade,
   extraAction,
   onTrade,
   title = "回测权益走势",
@@ -21,7 +20,6 @@ export function EquityReview({
   r: Report | Pick<Report, "equity" | "portfolio">;
   title?: string;
   extraAction?: ReactNode;
-  trade?: Trade;
   onTrade?: (t: Trade) => void;
 }) {
   const points = r.equity,
@@ -144,10 +142,6 @@ export function EquityReview({
   const valueLabel = (v: number | null) =>
     v === null ? "—" : percent ? signed(v) + "%" : "¥" + money(v);
   const indexName = symbol === "sh000300" ? "沪深300" : "上证指数";
-  const first = trade ? points.findIndex((d) => d.date >= trade.bought) : -1,
-    final = trade
-      ? points.findLastIndex((d) => d.date <= (trade.sold ?? last.date))
-      : -1;
   const selected = points[hover ?? i];
   const firstMonitoringPoint = n === 1 && !onTrade;
   const involved = useMemo(
@@ -360,16 +354,6 @@ export function EquityReview({
             </text>
           </g>
         )}
-        {first >= 0 && final >= first && (
-          <rect
-            data-interval="held"
-            x={x(first)}
-            y={bottom + 1}
-            width={Math.max(2, x(final) - x(first))}
-            height="3"
-            fill="#93c7ce"
-          />
-        )}
         {onTrade && (
           <DrawdownPlot
             episode={episode}
@@ -450,12 +434,6 @@ export function EquityReview({
           {status && status !== "正在读取指数…" && (
             <button onClick={() => retry((a) => a + 1)}>重试</button>
           )}
-        </div>
-      )}
-      {trade && (
-        <div id="holdingCaption">
-          本笔持有区间　{trade.bought} → {trade.sold ?? last.date}
-          {!trade.sold && "（期末）"}
         </div>
       )}
       <div className="hint">

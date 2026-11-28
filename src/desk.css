@@ -612,8 +612,7 @@
   border-top: 2px solid #829bb4;
 }
 .researchchart .hint,
-.indexStatus,
-#holdingCaption {
+.indexStatus {
   margin: 0;
   padding: 4px 13px;
   font-size: 11px;
