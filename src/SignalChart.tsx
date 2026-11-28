@@ -6,6 +6,7 @@ import {
   ColorType,
   type IChartApi,
 } from "lightweight-charts";
+import { candleColor, candleColors } from "./candleColors";
 import { CandleReadout } from "./CandleReadout";
 import { type Bar, type Entry, eventSide, px } from "./types";
 
@@ -63,18 +64,25 @@ export function SignalChart({
     });
     api.current = chart;
     const series = chart.addSeries(CandlestickSeries, {
-      upColor: "#ff727c",
-      wickUpColor: "#ff727c",
-      downColor: "#40c697",
-      wickDownColor: "#40c697",
-      borderVisible: false,
+      upColor: "transparent",
+      borderUpColor: candleColors.up,
+      wickUpColor: candleColors.up,
+      downColor: candleColors.down,
+      borderDownColor: candleColors.down,
+      wickDownColor: candleColors.down,
+      borderVisible: true,
+      priceLineColor: candleColor(bars[bars.length - 1]),
       priceFormat: { type: "price", precision: 3, minMove: 0.001 },
     });
     series.setData(
       bars.map((b) => ({
         ...b,
         time: b.date,
-        ...(b.open === b.close && { color: "#a5acb2", wickColor: "#a5acb2" }),
+        ...(b.open === b.close && {
+          color: candleColors.flat,
+          borderColor: candleColors.flat,
+          wickColor: candleColors.flat,
+        }),
       })),
     );
     const sell = eventSide(event.kind) === "sell";
