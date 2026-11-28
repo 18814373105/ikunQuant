@@ -1,4 +1,3 @@
-import { marketClass } from "./marketColors";
 import { drawdownPercent, type drawdown } from "./drawdown";
 
 export function DrawdownPlot({
@@ -28,8 +27,7 @@ export function DrawdownPlot({
     <g className="ddPlot">
       <text className="ddPlotHeading" x={left} y={top - 11}>组合回撤</text>
       <text className="ddReadout" x={left + 63} y={top - 11}>
-        <tspan fill="currentColor" className={marketClass(-loss)}>{drawdownPercent(loss)}</tspan>　
-        <tspan fill="currentColor" className={marketClass(previous - loss)}>{direction}</tspan>
+        {drawdownPercent(loss)}　{direction}
       </text>
       <path className="ddArea" d={path + ` L${x(daily.length - 1)} ${top}H${x(0)}Z`} />
       <line className="ddGrid" x1={left} x2={right} y1={bottom} y2={bottom} />

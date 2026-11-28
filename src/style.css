@@ -12,6 +12,8 @@
   --grid: #2a2e37;
   --line: #343a45;
   --accent: #85b4ff;
+  --positive: #ff727c;
+  --negative: #40c697;
   --signal: #c0a3ff;
   --warning: #edbd73;
   --area: #283e60;
@@ -163,6 +165,16 @@ button:disabled {
 }
 .end {
   justify-content: flex-end;
+}
+.gain,
+.buy,
+.counterBand b.buy {
+  color: #ff8a86;
+}
+.loss,
+.sell,
+.counterBand b.sell {
+  color: #64c99e;
 }
 .empty {
   padding: 24px 12px;

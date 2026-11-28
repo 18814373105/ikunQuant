@@ -7,6 +7,8 @@
   --ink: #e6e8eb;
   --hot: #e9b67e;
   --selection: #323232;
+  --positive: #f38e90;
+  --negative: #7ec6ac;
 }
 #root {
   grid-template-columns: 74px minmax(0, 1fr);
@@ -679,13 +681,13 @@
   gap: 1px;
 }
 .breadth i:nth-child(1) {
-  background: var(--market-up);
+  background: #cb8380;
 }
 .breadth i:nth-child(2) {
-  background: var(--market-flat);
+  background: #727a80;
 }
 .breadth i:nth-child(3) {
-  background: var(--market-down);
+  background: #6ea591;
 }
 .breadth small {
   min-width: 78px;
@@ -882,7 +884,7 @@
 .desk-research {
   --drawdown: #b9a9e8;
 }
-.ddPlot {
+.ddDepth, .ddPlot {
   color: var(--drawdown);
 }
 .ddPlot .ddPlotHeading, .ddPlot .ddZeroLabel {

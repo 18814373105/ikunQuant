@@ -6,7 +6,7 @@ import {
   ColorType,
   type IChartApi,
 } from "lightweight-charts";
-import { marketColors, marketDirection } from "./marketColors";
+import { candleColor, candleColors } from "./candleColors";
 import { CandleReadout } from "./CandleReadout";
 import { type Bar, type Entry, eventSide, px } from "./types";
 
@@ -63,16 +63,15 @@ export function SignalChart({
       localization: { locale: "zh-CN" },
     });
     api.current = chart;
-    const lastBar = bars[bars.length - 1];
     const series = chart.addSeries(CandlestickSeries, {
       upColor: "transparent",
-      borderUpColor: marketColors.up,
-      wickUpColor: marketColors.up,
-      downColor: marketColors.down,
-      borderDownColor: marketColors.down,
-      wickDownColor: marketColors.down,
+      borderUpColor: candleColors.up,
+      wickUpColor: candleColors.up,
+      downColor: candleColors.down,
+      borderDownColor: candleColors.down,
+      wickDownColor: candleColors.down,
       borderVisible: true,
-      priceLineColor: marketColors[marketDirection(lastBar.close - lastBar.open)],
+      priceLineColor: candleColor(bars[bars.length - 1]),
       priceFormat: { type: "price", precision: 3, minMove: 0.001 },
     });
     series.setData(
@@ -80,9 +79,9 @@ export function SignalChart({
         ...b,
         time: b.date,
         ...(b.open === b.close && {
-          color: marketColors.flat,
-          borderColor: marketColors.flat,
-          wickColor: marketColors.flat,
+          color: candleColors.flat,
+          borderColor: candleColors.flat,
+          wickColor: candleColors.flat,
         }),
       })),
     );
@@ -93,7 +92,7 @@ export function SignalChart({
         price: event.price,
         position: sell ? "atPriceTop" : "atPriceBottom",
         shape: sell ? "arrowDown" : "arrowUp",
-        color: sell ? marketColors.down : marketColors.up,
+        color: sell ? "#40c697" : "#ff727c",
         text: event.kind + " " + px(event.price),
       },
     ]);

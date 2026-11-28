@@ -1,4 +1,3 @@
-import { marketClass } from "./marketColors";
 import {
   useState,
   useMemo,
@@ -7,7 +6,7 @@ import {
   useId,
   type ReactNode,
 } from "react";
-import { type Report, type Trade, money, cname } from "./types";
+import { type Report, type Trade, money, cname, color } from "./types";
 import { drawdown, drawdownPercent } from "./drawdown";
 import { DrawdownPlot } from "./DrawdownPlot";
 import { invoke } from "./api";
@@ -220,19 +219,17 @@ export function EquityReview({
         <div className="ddStats">
           <div>
             <small>组合收益率</small>
-            <b className={marketClass(last.value - capital)}>
+            <b className={color(last.value - capital)}>
               {signed((last.value / capital - 1) * 100)}%
             </b>
           </div>
           <div>
             <small>最大回撤</small>
-            <b className={"ddDepth " + marketClass(-depth)}>
-              {drawdownPercent(depth)}
-            </b>
+            <b className="ddDepth">{drawdownPercent(depth)}</b>
           </div>
           <div>
             <small>峰谷损失 / 元</small>
-            <b className={marketClass(-episode.amount)}>{money(episode.amount)}</b>
+            <b>{money(episode.amount)}</b>
           </div>
           <button
             className="ddLocate"
@@ -251,7 +248,7 @@ export function EquityReview({
       <div className="comparisonMetrics">
         <div>
           <small className="strategyKey">{r.portfolio.name}</small>
-          <b className={percent ? marketClass(strategyValue) : ""}>
+          <b className={percent ? color(strategyValue) : ""}>
             {valueLabel(strategyValue)}
           </b>
         </div>
@@ -265,7 +262,7 @@ export function EquityReview({
               <b
                 className={
                   percent && benchmarkValue !== null
-                    ? marketClass(benchmarkValue)
+                    ? color(benchmarkValue)
                     : ""
                 }
               >
@@ -274,7 +271,7 @@ export function EquityReview({
             </div>
             <div>
               <small>{percent ? "收益差 / 百分点" : "权益差 / 元"}</small>
-              <b className={delta === null ? "" : marketClass(delta)}>
+              <b className={delta === null ? "" : color(delta)}>
                 {delta === null ? "—" : signed(delta)}
               </b>
             </div>
@@ -464,11 +461,7 @@ export function EquityReview({
       <div className="hint">
         {selected.date}　策略权益 ¥{money(selected.value)}　现金 ¥
         {money(selected.cash)}
-        {onTrade && (
-          <>　回撤 <span className={marketClass(-episode.daily[readIndex])}>
-            {drawdownPercent(episode.daily[readIndex])}
-          </span></>
-        )}
+        {onTrade && "　回撤 " + drawdownPercent(episode.daily[readIndex])}
       </div>
       {focused && (
         <div className="ddStages">
@@ -513,7 +506,7 @@ export function EquityReview({
                   {cname(r.portfolio, t.code)}{" "}
                   <small>{t.sold === point.date ? "当日平仓" : "持仓中"}</small>
                 </span>
-                <b className={marketClass(v)}>{signed(v)} ›</b>
+                <b className={color(v)}>{signed(v)} ›</b>
               </button>
             ))}
             {!involved.length && <small>本日无持仓或平仓交易。</small>}

@@ -1,4 +1,3 @@
-import { marketClass } from "./marketColors";
 import { useEffect, useState } from "react";
 import { TodaySignals } from "./TodaySignals";
 import {
@@ -16,6 +15,7 @@ import {
   type Monitor,
   type Entry,
   money,
+  color,
   pnl,
   cname,
   reason,
@@ -112,7 +112,7 @@ export function Dashboard({
                   <small className="subCode">{t.code}</small>
                 </td>
                 <td title={"成本 " + px(t.price)}>{t.qty.toLocaleString()}</td>
-                <td className={marketClass(pnl(t))} title="按确认收盘价计算">
+                <td className={color(pnl(t))} title="按确认收盘价计算">
                   {signed(pnl(t))}
                 </td>
               </tr>
@@ -170,9 +170,7 @@ export function Dashboard({
           <span className="buy">
             买点 {today.filter((s) => s.event.kind === "买点成立").length}
           </span>
-          　<span className="sell">
-            卖点 {today.filter((s) => s.event.kind === "卖点成立").length}
-          </span>
+          　卖点 {today.filter((s) => s.event.kind === "卖点成立").length}
         </>
       }
       inspector={inspector}
@@ -233,10 +231,10 @@ export function Dashboard({
                 </td>
                 <td>{m.days} 天</td>
                 <td>{m.summary ? money(m.summary.value) : "—"}</td>
-                <td className={marketClass(m.summary ? profit : null)}>
+                <td className={color(profit)}>
                   {m.summary ? signed(profit) : "—"}
                 </td>
-                <td className={marketClass(m.summary ? profit : null)}>
+                <td className={color(profit)}>
                   {m.summary && p.capital
                     ? signed((profit / p.capital) * 100) + "%"
                     : "—"}
@@ -253,10 +251,10 @@ export function Dashboard({
               <td>{monitors.length} 个组合</td>
               <td>—</td>
               <td>{complete ? money(value) : "—"}</td>
-              <td className={marketClass(complete ? value - capital : null)}>
+              <td className={color(value - capital)}>
                 {complete ? signed(value - capital) : "—"}
               </td>
-              <td className={marketClass(complete ? value - capital : null)}>
+              <td className={color(value - capital)}>
                 {complete && capital
                   ? signed((value / capital - 1) * 100) + "%"
                   : "—"}

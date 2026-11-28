@@ -1,4 +1,3 @@
-import { marketClass } from "./marketColors";
 import { useEffect, useMemo, useState } from "react";
 import { Desk } from "./Desk";
 import { Modal } from "./Modal";
@@ -6,6 +5,7 @@ import { EquityReview } from "./EquityReview";
 import { TradeReview } from "./TradeReview";
 import { PanelHead, Sheet, stepping } from "./Sheets";
 import {
+  color,
   filterNames,
   money,
   pnl,
@@ -263,7 +263,7 @@ export function Research({
                     {m.name}　<small>{m.code}</small>
                   </td>
                   <td>{m.count}</td>
-                  <td className={marketClass(m.profit)}>{money(m.profit)}</td>
+                  <td className={color(m.profit)}>{money(m.profit)}</td>
                 </tr>
               ))}
             </Sheet>

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type PointerEvent } from "react";
 import { bindChartGestures, type ChangeView } from "./chartGestures";
 import { type Bar } from "./types";
-import { marketColors, marketDirection } from "./marketColors";
+import { candleColors } from "./candleColors";
 import { CandleReadout } from "./CandleReadout";
 
 export type Evidence = {
@@ -77,7 +77,7 @@ export function PricePlot({
     );
   };
   const maxVolume = volume ? Math.max(1, ...bars.map((b) => b.volume)) : 1;
-  const bodyWidth = Math.max(1, ((right - left) / bars.length) * 0.74);
+  const bodyWidth = Math.max(1, ((right - left) / bars.length) * 0.6);
   return (
     <>
       {!volume && <CandleReadout bar={selected} />}
@@ -122,22 +122,23 @@ export function PricePlot({
           </g>
         ))}
         {bars.map((b, i) => {
-          const direction = marketDirection(b.close - b.open);
-          const color = marketColors[direction];
-          const fill = direction === "up" ? "none" : color;
-          const cx = x(i);
-          const bodyTop = y(Math.max(b.open, b.close));
-          const bodyBottom = y(Math.min(b.open, b.close));
+          const rising = b.close > b.open;
+          const c =
+            b.open === b.close
+              ? "#a9b0be"
+              : rising
+                ? candleColors.up
+                : candleColors.down;
           return (
-            <g key={b.date} stroke={color}>
+            <g key={b.date}>
               {volume && (
                 <rect
-                  x={cx - bodyWidth / 2}
+                  x={x(i) - bodyWidth / 2}
                   y={163 - (26 * b.volume) / maxVolume}
                   width={bodyWidth}
                   height={(26 * b.volume) / maxVolume}
-                  fill={fill}
-                  vectorEffect="non-scaling-stroke"
+                  fill={c}
+                  opacity=".65"
                 />
               )}
               {marked === b.date && (
@@ -147,29 +148,21 @@ export function PricePlot({
                   width={2 * bodyWidth}
                   height={bottom - top}
                   fill="#d9b167"
-                  stroke="none"
                   opacity=".22"
                 />
               )}
               <path
-                d={`M${cx} ${y(b.high)}V${bodyTop} M${cx} ${bodyBottom}V${y(b.low)}`}
-                vectorEffect="non-scaling-stroke"
+                stroke={c}
+                d={`M${x(i)} ${y(b.high)}V${y(Math.max(b.open, b.close))} M${x(i)} ${y(Math.min(b.open, b.close))}V${y(b.low)}`}
               />
-              {direction === "flat" ? (
-                <path
-                  d={`M${cx - bodyWidth / 2} ${bodyTop}h${bodyWidth}`}
-                  vectorEffect="non-scaling-stroke"
-                />
-              ) : (
-                <rect
-                  x={cx - bodyWidth / 2}
-                  y={bodyTop}
-                  width={bodyWidth}
-                  height={bodyBottom - bodyTop}
-                  fill={fill}
-                  vectorEffect="non-scaling-stroke"
-                />
-              )}
+              <rect
+                fill={rising ? "none" : c}
+                stroke={rising ? c : "none"}
+                x={x(i) - bodyWidth / 2}
+                width={bodyWidth}
+                y={Math.min(y(b.close), y(b.open))}
+                height={Math.max(1, Math.abs(y(b.open) - y(b.close)))}
+              />
             </g>
           );
         })}

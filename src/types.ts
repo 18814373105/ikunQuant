@@ -89,6 +89,7 @@ export const reason = (v: string) =>
 export const pnl = (t: Trade) => ((t.sold ? t.exit : t.mark) - t.price) * t.qty;
 export const cname = (p: Portfolio, code: string) =>
   p.members.find((m) => m.code === code)?.name ?? code;
+export const color = (v: number) => (v > 0 ? "gain" : v < 0 ? "loss" : "");
 export function eventSide(kind: string) {
   if (kind === "买点成立" || kind === "模拟买入") return "buy";
   if (kind === "卖点成立" || kind === "模拟卖出") return "sell";

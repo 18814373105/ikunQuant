@@ -1,4 +1,3 @@
-import { marketClass } from "./marketColors";
 import { useEffect, useState } from "react";
 import { invoke } from "./api";
 import { Desk } from "./Desk";
@@ -10,6 +9,7 @@ import {
   filterNames,
   type Portfolio,
   type Bar,
+  color,
   money,
   px,
 } from "./types";
@@ -175,8 +175,8 @@ export function Library({
           </small>
         </div>
         <div>
-          <strong className={marketClass(selectedChange)}>{quote ? px(quote.price) : "—"}</strong>
-          <small className={marketClass(selectedChange)}>
+          <strong>{quote ? px(quote.price) : "—"}</strong>
+          <small className={color(selectedChange ?? 0)}>
             {selectedChange !== null ? signed(selectedChange) + "%" : "—"}
           </small>
         </div>
@@ -384,8 +384,8 @@ export function Library({
               >
                 <td>{m.name}</td>
                 <td className="ticker">{m.code}</td>
-                <td className={marketClass(pct)}>{q ? px(q.price) : "—"}</td>
-                <td className={marketClass(pct)}>
+                <td>{q ? px(q.price) : "—"}</td>
+                <td className={color(pct ?? 0)}>
                   {pct === null ? "—" : signed(pct) + "%"}
                 </td>
                 <td>

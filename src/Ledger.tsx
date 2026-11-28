@@ -1,4 +1,3 @@
-import { marketClass } from "./marketColors";
 import { useState } from "react";
 import {
   type Portfolio,
@@ -6,6 +5,7 @@ import {
   type Entry,
   money,
   cname,
+  color,
   eventSide,
   pnl,
   px,
@@ -69,7 +69,7 @@ export function Ledger({
               <small>{name}</small>
               <strong
                 className={
-                  name === "本轮收益" && typeof v === "number" ? marketClass(v) : ""
+                  name === "本轮收益" && typeof v === "number" ? color(v) : ""
                 }
               >
                 {typeof v === "number" ? "¥" + money(v) : "—"}
@@ -108,7 +108,7 @@ export function Ledger({
               >
                 <span className="spread">
                   <b>{cname(p, t.code)}</b>
-                  <b className={marketClass(pnl(t))}>{signed(pnl(t))}</b>
+                  <b className={color(pnl(t))}>{signed(pnl(t))}</b>
                 </span>
                 <span className="spread">
                   <small>
