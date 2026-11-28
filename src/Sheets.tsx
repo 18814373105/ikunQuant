@@ -79,14 +79,16 @@ export function Sheet({
 }
 export function PanelHead({
   title,
+  meta,
   children,
 }: {
   title: string;
+  meta?: ReactNode;
   children?: ReactNode;
 }) {
   return (
     <div className="panelHead">
-      <h3>{title}</h3>
+      <h3>{title}{meta && <small className="panelMeta">{meta}</small>}</h3>
       {children}
     </div>
   );

@@ -3,8 +3,8 @@ button.daySignalRow {
   align-items: center;
   gap: 10px;
   width: 100%;
-  min-height: 46px;
-  padding: 6px 14px;
+  min-height: 58px;
+  padding: 7px 17px;
   background: transparent;
   color: #e4e6e5;
   border: 0;
@@ -18,8 +18,8 @@ button.daySignalRow:hover {
   background: #303537;
 }
 button.daySignalRow[aria-expanded="true"] {
-  background: #35342f;
-  box-shadow: inset 2px 0 #d6ae80;
+  background: #2c3231;
+  box-shadow: inset 2px 0 #ccbda1;
 }
 .signalBadge {
   flex: none;
@@ -29,12 +29,12 @@ button.daySignalRow[aria-expanded="true"] {
   border-radius: 3px;
 }
 .signalBadge.buy {
-  background: #513834;
-  color: #f0a19a;
+  background: #362a2c;
+  color: #ff8a86;
 }
 .signalBadge.sell {
-  background: #2c413b;
-  color: #a0cdb7;
+  background: #21342c;
+  color: #64c99e;
 }
 .signalInstrument {
   flex: 1;

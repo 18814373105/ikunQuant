@@ -163,22 +163,14 @@ export function Library({
       .at(-1) ?? "";
   const inspector = (
     <>
-      <PanelHead title="标的速览">
-        <small>{quote?.at ?? "等待报价"}</small>
-      </PanelHead>
+      <PanelHead title={member?.name ?? "标的速览"} meta={member?.code} />
       <div className="quoteTop">
+        <div><small>最新价 / 元</small><strong>{quote ? px(quote.price) : "—"}</strong></div>
         <div>
-          <strong>{member?.name ?? "未选择标的"}</strong>
-          <small>
-            {member?.code}　
-            {member && (/^[569]/.test(member.code) ? "上海" : "深圳")}
-          </small>
-        </div>
-        <div>
-          <strong>{quote ? px(quote.price) : "—"}</strong>
-          <small className={color(selectedChange ?? 0)}>
+          <small>当日涨跌</small>
+          <b className={color(selectedChange ?? 0)}>
             {selectedChange !== null ? signed(selectedChange) + "%" : "—"}
-          </small>
+          </b>
         </div>
       </div>
       <div className="candleTools">
@@ -198,7 +190,8 @@ export function Library({
           bars={(member ? (series[member.code] ?? []) : []).slice(-period)}
         />
       </div>
-      <PanelHead title="组合属性">
+      <p className="quoteAsof">{quote?.at ? "最新报价　" + quote.at : "等待报价"}</p>
+      <PanelHead title="组合配置">
         <button disabled={!p} onClick={() => edit(false)}>
           编辑组合
         </button>
@@ -269,13 +262,12 @@ export function Library({
   return (
     <Desk
       page="library"
-      context="组合目录"
+      context="组合研究"
       inspector={inspector}
-      actions={<button onClick={newPortfolio}>＋ 新建组合</button>}
+      actions={<button className="primary" onClick={newPortfolio}>＋ 新建组合</button>}
     >
-      <PanelHead title="我的组合">
+      <PanelHead title="组合目录" meta={loaded ? all.length + " 个组合" : undefined}>
         <div>
-          <small>{all.length} 个组合</small>
           <button disabled={!p || busy} onClick={() => p && remove(p)}>
             删除组合
           </button>

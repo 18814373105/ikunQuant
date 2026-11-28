@@ -230,7 +230,7 @@ export function Research({
             />
           ) : (
             <section className="panel researchchart">
-              <PanelHead title="回测权益走势" />
+              <PanelHead title="组合权益" />
               <p className="empty">
                 {loading
                   ? "正在读取回测快照…"
@@ -241,11 +241,12 @@ export function Research({
             </section>
           )}
           <section className="panel performance">
-            <PanelHead title="个股表现"><small>{list.length} 只标的</small></PanelHead>
+            <PanelHead title="个股表现" meta={list.length + " 只"} />
             <Sheet
               label="个股表现"
               columns={[
-                "标的",
+                "证券名称",
+                "代码",
                 performanceHeader("count", "开仓次数"),
                 performanceHeader("profit", "盈亏 / 元"),
               ]}
@@ -259,9 +260,8 @@ export function Research({
                   onClick={() => select(m.code)}
                   onKeyDown={(e) => stepping(e, (i) => select(list[i].code))}
                 >
-                  <td>
-                    {m.name}　<small>{m.code}</small>
-                  </td>
+                  <td>{m.name}</td>
+                  <td className="ticker">{m.code}</td>
                   <td>{m.count}</td>
                   <td className={color(m.profit)}>{money(m.profit)}</td>
                 </tr>
