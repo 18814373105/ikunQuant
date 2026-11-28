@@ -114,6 +114,7 @@ export function TradeReview({
   choose,
   sort,
   sortBy,
+  openHistory,
 }: {
   r: Report | null;
   portfolio: Portfolio;
@@ -121,6 +122,7 @@ export function TradeReview({
   trades: Trade[];
   index: number;
   choose: (index: number) => void;
+  openHistory: () => void;
   sort: TradeSort;
   sortBy: (column: TradeColumn) => void;
 }) {
@@ -209,7 +211,7 @@ export function TradeReview({
   return (
     <>
       <PanelHead title={[name, code].filter(Boolean).join("　")}>
-        <small>日 K · 成交复盘</small>
+        <button id="openStockHistory" disabled={!code || !r} onClick={openHistory}>完整 K 线 ↗</button>
       </PanelHead>
       <div className="tradeStrip">
         <div className="fillResult">

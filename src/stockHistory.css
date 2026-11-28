@@ -1,0 +1,30 @@
+.researchWorkspace, .stockHistory {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+.stockHistory { background: var(--pane); }
+.historyControls, .historyFoot, .historyNote, .historyIndicators {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+.historyControls, .historyReadout, .historyFoot, .historyNote {
+  padding: 8px 16px;
+  border-bottom: 1px solid var(--sep);
+}
+.historyLegend { display: flex; gap: 12px; margin-left: auto; font-size: 12px; }
+.historySwitch { display: flex; gap: 2px; }
+.historySwitch button { color: var(--muted); background: transparent; border-color: transparent; }
+.historySwitch button[aria-pressed="true"] { color: var(--hot); background: #37332e; border-color: #56493a; }
+.historyReadout .candleReadout { padding: 0; }
+.historyIndicators { margin-top: 5px; font-size: 12px; font-variant-numeric: tabular-nums; }
+.historyFrame { position: relative; min-height: 120px; flex: 1; }
+.historyCanvas, .historyEmpty { position: absolute; inset: 0; }
+.historyEmpty { display: grid; align-content: center; justify-items: center; color: var(--muted); }
+.historyFoot, .historyNote { justify-content: space-between; color: var(--muted); font-size: 12px; }
+.historyFoot div { display: flex; gap: 6px; }
+.historyNote { min-height: 29px; gap: 18px; padding-block: 4px; font-size: 11px; }
+.historyNote a { flex: none; color: var(--muted); }

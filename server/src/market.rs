@@ -114,6 +114,32 @@ fn east(c: &Client, s: &str, start: &str, end: &str) -> Result<(String, Vec<Bar>
         .collect::<Result<Vec<_>>>()?;
     Ok((item["name"].as_str().unwrap_or("").into(), bars))
 }
+/// Full chart history is read-only. Forward-adjusted older bars may be negative.
+pub fn stock_history(code: &str, end: NaiveDate) -> Result<Vec<Bar>> {
+    let symbol = symbol(code)?;
+    let end = end
+        .min(crate::service::close_cutoff(crate::model::now()))
+        .to_string();
+    let (_, bars) =
+        east(&client()?, &symbol, "1990-01-01", &end).context("读取完整前复权日线失败")?;
+    let mut history = BTreeMap::new();
+    for bar in bars {
+        if bar.date <= end
+            && NaiveDate::parse_from_str(&bar.date, "%Y-%m-%d").is_ok()
+            && [bar.open, bar.close, bar.high, bar.low, bar.volume]
+                .iter()
+                .all(|v| v.is_finite())
+            && bar.low <= bar.open.min(bar.close)
+            && bar.high >= bar.open.max(bar.close)
+            && bar.volume >= 0.0
+        {
+            history.insert(bar.date.clone(), bar);
+        }
+    }
+    ensure!(!history.is_empty(), "截至所选日期没有可用日线");
+    Ok(history.into_values().collect())
+}
+
 fn fetch(c: &Client, s: &str, from: NaiveDate, end: NaiveDate, source: &str) -> Result<QuoteSet> {
     let mut start = from;
     let mut all = BTreeMap::new();

@@ -37,6 +37,10 @@ pub enum Request {
     MemberQuote {
         code: String,
     },
+    StockHistory {
+        code: String,
+        end: NaiveDate,
+    },
     SpotQuotes {
         codes: Vec<String>,
     },
@@ -98,6 +102,7 @@ fn dispatch(s: &Server, request: Request) -> Result<Value> {
             to_value(store::latest(&c, id, kind, round)?)?
         }
         MemberCache { id } => to_value(service::member_cache(&s.database, id)?)?,
+        StockHistory { code, end } => to_value(crate::market::stock_history(&code, end)?)?,
         MemberQuote { code } => to_value(service::member_quote(&s.database, &code)?)?,
         SpotQuotes { codes } => to_value(spot::quotes(codes)?)?,
         BenchmarkCloses { symbol, start, end } => {

@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { Desk } from "./Desk";
 import { Modal } from "./Modal";
 import { EquityReview } from "./EquityReview";
+import { StockHistory } from "./StockHistory";
 import { TradeReview } from "./TradeReview";
 import { PanelHead, Sheet, stepping } from "./Sheets";
 import {
@@ -53,6 +54,7 @@ export function Research({
     }),
     [order, setOrder] = useState<PerformanceSort | null>(null),
     [filterDialog, setFilterDialog] = useState(false);
+  const [historyCode, openHistory] = useState("");
   const { years, filters } = options;
   const experimental = filters.some((on, i) => on !== p.filters[i]);
   function changeFilters(next: boolean[]) {
@@ -180,6 +182,13 @@ export function Research({
           </div>
         </Modal>
       )}
+      {historyCode && r && (
+        <StockHistory report={r} code={historyCode} select={openHistory} back={() => {
+          openHistory("");
+          requestAnimationFrame(() => document.getElementById("openStockHistory")?.focus());
+        }} />
+      )}
+      <div className="researchWorkspace" hidden={!!historyCode && !!r}>
       <Desk
         page="research"
         context="历史回测"
@@ -191,6 +200,7 @@ export function Research({
               r={r}
               portfolio={r?.portfolio ?? p}
               code={code}
+              openHistory={() => openHistory(code)}
               trades={trades}
               index={current}
               choose={(i) => setBuyDate(trades[i].bought)}
@@ -311,6 +321,7 @@ export function Research({
           </details>
         </section>
       </Desk>
+      </div>
     </>
   );
 }
