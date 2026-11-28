@@ -30,7 +30,7 @@ export function SignalRow({
       </span>
       <span className="signalPrice">
         {px(event.price)}
-        <small>信号收盘价</small>
+        {expanded === undefined && <small>信号收盘价</small>}
       </span>
       {expanded !== undefined && (
         <span className="signalChevron" aria-hidden="true">

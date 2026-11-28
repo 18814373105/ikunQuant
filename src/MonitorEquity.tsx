@@ -68,8 +68,7 @@ export function MonitorEquity({
     high = Math.max(capital ?? 0, ...values);
   const x = (i: number) => (count <= 1 ? 8 : 8 + (84 * i) / (count - 1));
   const y = (value: number) =>
-    high === low ? 64 : 84 - (70 * (value - low)) / (high - low);
-  const curvePoints = values.map((value, i) => x(i) + "," + y(value)).join(" ");
+    high === low ? 64 : 75 - (50 * (value - low)) / (high - low);
   const baseline = y(capital ?? 0);
   const markerY = reading ? y(reading.value) : baseline;
   return (
@@ -149,11 +148,6 @@ export function MonitorEquity({
             <span>初始资金基准</span>
           </div>
         )}
-        {count > 1 && [high, (high + low) / 2, low].filter((v, i, all) => all.indexOf(v) === i).map((v) => (
-          <span key={v} className="monitorTick" style={{ top: y(v) + "%" }}>
-            {(v / 10000).toFixed(2)}万
-          </span>
-        ))}
         {count > 1 && (
           <svg
             className="monitorCurve"
@@ -161,8 +155,9 @@ export function MonitorEquity({
             preserveAspectRatio="none"
             aria-hidden="true"
           >
-            <polygon points={`8,100 ${curvePoints} 92,100`} />
-            <polyline points={curvePoints} />
+            <polyline
+              points={values.map((v, i) => x(i) + "," + y(v)).join(" ")}
+            />
           </svg>
         )}
         {count <= 1 && (
@@ -183,13 +178,6 @@ export function MonitorEquity({
           />
         )}
       </div>
-      {count > 1 && (
-        <div className="monitorAxisDates">
-          <time>{points[0].date}</time>
-          {count > 2 && <time>{points[Math.floor(count / 2)].date}</time>}
-          <time>{last!.date}</time>
-        </div>
-      )}
       <div className="monitorLegend">
         <span>
           {monitor && (

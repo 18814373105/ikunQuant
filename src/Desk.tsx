@@ -56,12 +56,11 @@ export function Desk({
           {actions}
           <button
             className="detailToggle"
-            aria-label={open ? "隐藏详情" : "显示详情"}
-            title={open ? "隐藏详情" : "显示详情"}
             aria-expanded={open}
             onClick={() => setOpen(!open)}
           >
             <DeskIcon kind="detail" />
+            {open ? "隐藏" : "显示"}详情
           </button>
         </div>
       </div>

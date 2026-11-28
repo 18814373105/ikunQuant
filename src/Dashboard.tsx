@@ -164,17 +164,18 @@ export function Dashboard({
     <Desk
       page="home"
       revealRequest={signalRequest?.sequence}
-      context="收盘监控"
-      actions={
-        <time className="deskDate" dateTime={day}>
-          {new Intl.DateTimeFormat("zh-CN", {
-            timeZone: "Asia/Shanghai", year: "numeric", month: "long", day: "numeric", weekday: "short",
-          }).format(spot.now)}
-        </time>
+      context={
+        <>
+          监控 {monitors.length} 个组合　/　
+          <span className="buy">
+            买点 {today.filter((s) => s.event.kind === "买点成立").length}
+          </span>
+          　卖点 {today.filter((s) => s.event.kind === "卖点成立").length}
+        </>
       }
       inspector={inspector}
     >
-      <PanelHead title="运行看板" meta={loaded ? monitors.length + " 个组合" : undefined}>
+      <PanelHead title="运行看板">
         <small>仅显示已开启监控的组合</small>
       </PanelHead>
       <div className="monitorTable">
@@ -226,7 +227,7 @@ export function Dashboard({
                   {!m.error && m.summary && (
                     <i aria-hidden="true" className="monitorDot" />
                   )}
-                  {m.error ? "待核对" : m.summary ? "模拟监控" : "待收盘"}
+                  {m.error ? "待核对" : m.summary ? "已启用" : "待收盘"}
                 </td>
                 <td>{m.days} 天</td>
                 <td>{m.summary ? money(m.summary.value) : "—"}</td>

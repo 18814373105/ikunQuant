@@ -16,7 +16,7 @@ export function EquityReview({
   trade,
   extraAction,
   onTrade,
-  title = "组合权益",
+  title = "回测权益走势",
 }: {
   r: Report | Pick<Report, "equity" | "portfolio">;
   title?: string;
@@ -51,7 +51,7 @@ export function EquityReview({
     point = points[i],
     last = points[n - 1];
   const [symbol, setSymbol] = useState("");
-  const [unit, setUnit] = useState<"%" | "元">(onTrade ? "元" : "%");
+  const [unit, setUnit] = useState<"%" | "元">("%");
   const [quotes, setQuotes] = useState<Record<string, number>>({});
   const [status, setStatus] = useState("");
   const [attempt, retry] = useState(0);
@@ -189,7 +189,6 @@ export function EquityReview({
       <PanelHead title={title}>
         <div className="equityTools">
           {extraAction}
-          {onTrade && <small>对比指数</small>}
           <select
             aria-label="对比指数"
             value={symbol}
@@ -218,10 +217,6 @@ export function EquityReview({
       </PanelHead>
       {onTrade && (
         <div className="ddStats">
-          <div className="endingEquity">
-            <small>期末权益 / 元</small>
-            <b>{money(last.value)}</b>
-          </div>
           <div>
             <small>组合收益率</small>
             <b className={color(last.value - capital)}>
@@ -230,12 +225,24 @@ export function EquityReview({
           </div>
           <div>
             <small>最大回撤</small>
-            <b className={"ddDepth " + color(-depth)}>{drawdownPercent(depth)}</b>
+            <b className="ddDepth">{drawdownPercent(depth)}</b>
           </div>
           <div>
             <small>峰谷损失 / 元</small>
             <b>{money(episode.amount)}</b>
           </div>
+          <button
+            className="ddLocate"
+            disabled={!depth}
+            aria-pressed={focused}
+            onClick={() => {
+              setFocused(!focused);
+              H(null);
+              D(focused ? n - 1 : trough);
+            }}
+          >
+            {focused ? "收起区间" : "定位区间"}
+          </button>
         </div>
       )}
       <div className="comparisonMetrics">
@@ -297,8 +304,8 @@ export function EquityReview({
       >
         <defs>
           <linearGradient id={gradient} x1="0" y1="0" x2="0" y2="1">
-            <stop stopColor="#d7c5a5" stopOpacity=".18" />
-            <stop offset="1" stopColor="#d7c5a5" stopOpacity="0" />
+            <stop stopColor="#e9b67e" stopOpacity=".18" />
+            <stop offset="1" stopColor="#e9b67e" stopOpacity="0" />
           </linearGradient>
         </defs>
         {focused && (
@@ -337,8 +344,8 @@ export function EquityReview({
             strokeWidth="1.6"
           />
         )}
-        <path d={strategyPath} fill="none" stroke="#d7c5a5" strokeWidth="2" />
-        <circle cx={x(n - 1)} cy={y(strategy[n - 1])} r="3" fill="#dccfb7" />
+        <path d={strategyPath} fill="none" stroke="#e9b67e" strokeWidth="2" />
+        <circle cx={x(n - 1)} cy={y(strategy[n - 1])} r="3" fill="#f5c991" />
         {firstMonitoringPoint && (
           <g className="firstEquityPoint">
             <circle cx={x(0)} cy={y(strategy[0])} r="8" />
@@ -456,23 +463,6 @@ export function EquityReview({
         {money(selected.cash)}
         {onTrade && "　回撤 " + drawdownPercent(episode.daily[readIndex])}
       </div>
-      {onTrade && (
-        <div className="ddSectionTitle">
-          <h3>最大回撤区间</h3>
-          <button
-            className="ddLocate"
-            disabled={!depth}
-            aria-pressed={focused}
-            onClick={() => {
-              setFocused(!focused);
-              H(null);
-              D(focused ? n - 1 : trough);
-            }}
-          >
-            {focused ? "收起区间" : "定位区间"}
-          </button>
-        </div>
-      )}
       {focused && (
         <div className="ddStages">
           <div>

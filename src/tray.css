@@ -8,7 +8,7 @@
     sans-serif;
   font-variant-numeric: tabular-nums;
   color: #e4e6e5;
-  background: #202425;
+  background: #24282b;
 }
 * {
   box-sizing: border-box;
@@ -21,10 +21,8 @@ h2 {
 .panel {
   height: 100dvh;
   display: grid;
-  grid-template-rows: 58px 68px 37px minmax(0, 1fr) auto;
-  border: 1px solid #515553;
-  border-radius: 12px;
-  overflow: hidden;
+  grid-template-rows: 48px 72px 34px minmax(0, 1fr) 35px 42px;
+  border: 1px solid #5a6063;
 }
 header,
 .sectionTitle,
@@ -35,7 +33,7 @@ footer button {
 }
 header,
 .sectionTitle {
-  padding: 0 20px;
+  padding: 0 16px;
   gap: 8px;
 }
 .glyph {
@@ -44,8 +42,8 @@ header,
   background: url("../src-tauri/icons/64x64.png") center / contain no-repeat;
 }
 h1 {
-  font-size: 16px;
-  font-weight: 590;
+  font-size: 13px;
+  font-weight: 650;
 }
 .status {
   margin-left: auto;
@@ -72,17 +70,16 @@ h1 {
   display: grid;
   grid-template-columns: repeat(3, 1fr);
   align-items: center;
-  background: transparent;
-  border-bottom: 1px solid #393e40;
+  background: #202426;
+  border-block: 1px solid #393e40;
 }
 .stats div {
-  padding: 0 20px;
+  padding: 0 16px;
   display: grid;
   gap: 4px;
 }
-.sectionTitle {
-  background: #25292a;
-  border-bottom: 1px solid #363b3b;
+.stats div + div {
+  border-left: 1px solid #373c3f;
 }
 .stats span,
 .sectionTitle time {
@@ -96,10 +93,10 @@ h1 {
     monospace;
 }
 .buy {
-  color: #ff727c;
+  color: #e49690;
 }
 .sell {
-  color: #40c697;
+  color: #89baa4;
 }
 h2 {
   font-size: 13px;
@@ -111,10 +108,10 @@ footer button span {
 }
 .signals {
   overflow: auto;
-  padding: 0 20px;
+  padding: 0 16px;
 }
 .signals .daySignalRow {
-  min-height: 60px;
+  min-height: 54px;
   padding: 7px 0;
 }
 .empty,
@@ -137,8 +134,8 @@ button:focus-visible {
 }
 .more,
 .openError {
-  padding: 0 20px;
-  color: #e2e1da;
+  padding: 0 16px;
+  color: #dfba8c;
   font-size: 12px;
 }
 .more:hover,
@@ -147,12 +144,12 @@ footer button:hover {
 }
 footer {
   border-top: 1px solid #414649;
-  background: #202425;
-  padding: 0;
+  background: #292d30;
+  padding: 4px 8px;
 }
 footer button {
   width: 100%;
-  min-height: 49px;
-  padding: 0 20px;
+  height: 100%;
+  padding: 0 8px;
   border-radius: 3px;
 }

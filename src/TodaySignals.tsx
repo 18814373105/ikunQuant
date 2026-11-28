@@ -89,24 +89,9 @@ export function TodaySignals({
   }, [signals, expanded, portfolio, side, request]);
   return (
     <>
-      <PanelHead title="今日信号" meta={loaded ? signals.length + " 条" : undefined}>
-        <time dateTime={day}>{day.slice(5).replace("-", " 月 ")} 日</time>
-      </PanelHead>
-      <div className="dayFilters">
-        {sides.map((s) => (
-          <button
-            ref={s === "全部" ? allButton : undefined}
-            key={s}
-            aria-pressed={side === s}
-            onClick={() => {
-              setSide(s);
-              expand("");
-            }}
-          >
-            {s} {scoped.filter((item) => matches(item, s)).length}
-          </button>
-        ))}
+      <PanelHead title="今日信号">
         <div className="dayScope">
+          <small>{day.slice(5)}</small>
           <select
             aria-label="今日信号组合"
             value={portfolio}
@@ -123,6 +108,22 @@ export function TodaySignals({
             ))}
           </select>
         </div>
+      </PanelHead>
+      <div className="dayFilters">
+        {sides.map((s) => (
+          <button
+            ref={s === "全部" ? allButton : undefined}
+            key={s}
+            aria-pressed={side === s}
+            onClick={() => {
+              setSide(s);
+              expand("");
+            }}
+          >
+            {s} {scoped.filter((item) => matches(item, s)).length}
+          </button>
+        ))}
+        <small>信号收盘价 / 元</small>
       </div>
       <div
         className="todaySignals"

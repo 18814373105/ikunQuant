@@ -118,7 +118,7 @@ function TrayPanel() {
       <div className="sectionTitle">
         <h2>今日信号</h2>
         <time dateTime={day}>
-          {day.slice(5).replace("-", " 月 ")} 日
+          {day.slice(5).replace("-", " 月 ")} 日 · 按组合
         </time>
       </div>
       <div className="signals" aria-live="polite">
@@ -146,10 +146,18 @@ function TrayPanel() {
           </div>
         )}
       </div>
-      <footer>
-        {openError && <small className="openError" role="alert">{openError}</small>}
+      {openError ? (
+        <div className="openError" role="alert" title={openError}>
+          打开工作台失败，请重试。
+        </div>
+      ) : (
         <button className="more" onClick={() => openWorkspace()}>
-          {items ? `查看全部 ${signals.length} 条信号` : "打开工作台"}<span aria-hidden="true">→</span>
+          {items ? `查看全部 ${signals.length} 条信号` : "查看全部信号"}　→
+        </button>
+      )}
+      <footer>
+        <button onClick={() => openWorkspace()}>
+          打开工作台<span aria-hidden="true">↗</span>
         </button>
       </footer>
     </section>

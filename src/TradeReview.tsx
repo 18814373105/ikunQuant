@@ -208,8 +208,8 @@ export function TradeReview({
   };
   return (
     <>
-      <PanelHead title={name || "成交复盘"} meta={code}>
-        <small>成交复盘</small>
+      <PanelHead title={[name, code].filter(Boolean).join("　")}>
+        <small>日 K · 成交复盘</small>
       </PanelHead>
       <div className="tradeStrip">
         <div className="fillResult">
@@ -307,7 +307,9 @@ export function TradeReview({
         )}
       </section>
       <section className="fillLedger">
-        <PanelHead title="模拟成交" meta={trades.length + " 笔"} />
+        <PanelHead title="模拟成交">
+          <small>{trades.length} 笔</small>
+        </PanelHead>
 
         <div className="fillsSheet" ref={panel}>
           <Sheet

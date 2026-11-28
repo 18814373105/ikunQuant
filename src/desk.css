@@ -1,19 +1,18 @@
 :root {
-  --base: #1b1e20;
-  --inset: clamp(12px, 1.55vw, 22px);
-  --pane: #202325;
-  --bar: #25292a;
-  --sep: #36393a;
-  --muted: #a5a7a4;
-  --ink: #e8e7e2;
-  --hot: #ccbda1;
-  --selection: #2c3231;
+  --base: #191c1f;
+  --pane: #1b1e21;
+  --bar: #292d30;
+  --sep: #373d41;
+  --muted: #a0a7ad;
+  --ink: #e6e8eb;
+  --hot: #e9b67e;
+  --selection: #323232;
   --positive: #f38e90;
   --negative: #7ec6ac;
 }
 #root {
-  grid-template-columns: 86px minmax(0, 1fr);
-  grid-template-rows: minmax(0, 1fr) 26px;
+  grid-template-columns: 74px minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr) 25px;
 }
 #root > main {
   grid-column: 2;
@@ -21,7 +20,7 @@
 }
 #root > footer {
   grid-column: 1/-1;
-  background: #1a1c1d;
+  background: #232629;
   padding: 0 12px;
   color: #a6adb2;
   font-size: 10px;
@@ -46,15 +45,15 @@
   background: #86bea2;
 }
 .deskRail {
-  background: #181a1b;
-  border-right: 1px solid var(--sep);
+  background: #222528;
+  border-right: 1px solid #101214;
   text-align: center;
   grid-area: 1/1;
 }
 .deskRail > img {
-  width: 36px;
-  height: 36px;
-  margin: 18px auto 30px;
+  width: 41px;
+  height: 41px;
+  margin: 14px auto 19px;
 }
 .deskRail nav {
   display: flex;
@@ -64,27 +63,26 @@
 .deskRail button {
   display: grid;
   justify-items: center;
-  align-content: center;
   gap: 6px;
-  height: 68px;
-  background: transparent;
-  color: #9fa5a3;
+  padding: 12px 0;
+  background: none;
+  color: #a6a9ad;
   border: 0;
-  border-left: 2px solid transparent;
+  border-left: 3px solid transparent;
   border-radius: 0;
-  font-size: 12px;
+  font-size: 11px;
 }
 .deskRail button:hover {
   background: #2d3033;
 }
 .deskRail button[aria-current="page"] {
-  background: #2d302f;
-  color: #e3d9c5;
-  border-left-color: var(--hot);
+  background: #35312d;
+  color: #fac381;
+  border-left-color: #e4a663;
 }
 .deskIcon {
   height: 20px;
-  width: 23px;
+  width: 20px;
   fill: none;
   stroke: currentColor;
   stroke-width: 1.65;
@@ -105,15 +103,14 @@
   align-items: center;
   gap: 13px;
   padding: 0 16px;
-  height: 68px;
+  height: 48px;
   flex: none;
-  background: #1c1f20;
+  background: #25282b;
   border-bottom: 1px solid var(--sep);
 }
 .deskTools h1 {
-  font-size: 23px;
-  font-weight: 590;
-  letter-spacing: -.035em;
+  font-weight: 620;
+  font-size: 16px;
   white-space: nowrap;
 }
 .deskTools > small {
@@ -137,15 +134,15 @@
 }
 .deskSplit {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 5px clamp(280px, 29%, 390px);
+  grid-template-columns: minmax(0, 1fr) 5px clamp(280px, 29%, 380px);
   flex: 1;
   min-height: 0;
 }
 .desk-library .deskSplit {
-  grid-template-columns: minmax(0, 1fr) 5px min(33%, 445px);
+  grid-template-columns: minmax(0, 1fr) 5px 31%;
 }
 .desk-research .deskSplit {
-  grid-template-columns: minmax(0, 1fr) 5px 53%;
+  grid-template-columns: minmax(0, 1fr) 5px 54%;
 }
 .deskSplit.single {
   grid-template-columns: minmax(0, 1fr);
@@ -158,15 +155,16 @@
   scrollbar-width: thin;
 }
 .deskLeft {
-  background: var(--base);
+  background: #1b1e21;
   display: flex;
   flex-direction: column;
 }
 .deskRight {
-  background: #1e2123;
+  background: #212427;
 }
 .splitter {
-  background: linear-gradient(to right, transparent 2px, #424746 2px 3px, transparent 3px);
+  background: #111416;
+  border-inline: 1px solid #363a3e;
 }
 .splitter:after {
   display: none;
@@ -176,25 +174,25 @@
   background: #a88861;
 }
 .desk .panelHead {
-  min-height: clamp(42px, 6vh, 59px);
-  padding: 0 var(--inset);
-  flex: none;
-  background: transparent;
-  border-bottom: 0;
+  height: 36px;
+  min-height: 36px;
+  padding: 0 15px;
+  background: var(--bar);
+  border-bottom: 1px solid var(--sep);
 }
 .desk .panelHead h3 {
   margin: 0;
-  font-size: clamp(14px, 1.2vw, 16px);
-  font-weight: 590;
-}
-.panelMeta {
-  margin-left: 10px;
-  color: var(--muted);
-  font: 11px Menlo, Consolas, monospace;
-}
-.deskDate, .panelHead time {
   font-size: 12px;
-  color: var(--muted);
+  font-weight: 620;
+}
+.desk .panelHead h3:before {
+  content: "";
+  display: inline-block;
+  width: 3px;
+  height: 11px;
+  background: #c49a6e;
+  margin-right: 8px;
+  vertical-align: -1px;
 }
 .desk small {
   font-size: 11px;
@@ -218,21 +216,21 @@
 }
 .desk .sheet td:first-child,
 .desk .sheet th:first-child {
-  padding-left: var(--inset);
+  padding-left: 15px;
 }
 
 .desk .sheet tr[tabindex]:not(.sel):hover {
   background: #2c3135;
 }
 .desk .sheet tr[tabindex].sel {
-  background: var(--selection);
+  background: #323232;
   box-shadow: none;
 }
 .desk .sheet tr[tabindex].sel td:first-child {
-  box-shadow: inset 2px 0 var(--hot);
+  box-shadow: inset 3px 0 #dda263;
 }
 .desk .sheet tr[tabindex]:focus-visible {
-  outline: 2px solid var(--hot);
+  outline: 2px solid #edb474;
   outline-offset: -2px;
 }
 .desk .sheet th {
@@ -243,11 +241,11 @@
 }
 .desk .sheet th,
 .desk .sheet td {
-  border-bottom-color: #2e3233;
+  border-bottom-color: #303538;
 }
 .desk .sheet th:last-child,
 .desk .sheet td:last-child {
-  padding-right: var(--inset);
+  padding-right: 15px;
 }
 .monitorTable tbody tr[tabindex] {
   height: 43px;
@@ -283,7 +281,7 @@
   overflow: auto;
   flex: none;
   min-height: 95px;
-  border-bottom: 1px solid var(--sep);
+  border-bottom: 4px solid #111416;
 }
 .deskRight .sheet tr {
   background: transparent;
@@ -316,15 +314,15 @@
   white-space: nowrap;
 }
 .dayFilters button[aria-pressed="true"] {
-  background: #393e3d;
-  color: #ece9df;
+  background: #40392f;
+  color: #e9c397;
 }
 .dayFilters small {
   margin-left: auto;
   text-align: right;
 }
 .todaySignals {
-  height: clamp(126px, 30vh, 280px);
+  height: 45%;
   min-height: 95px;
   overflow: auto;
   overscroll-behavior: contain;
@@ -352,7 +350,7 @@
 .equityMore > summary,
 .reportStats > summary {
   cursor: pointer;
-  color: #c8c7bc;
+  color: #d8b384;
   font-size: 12px;
 }
 .propertyList {
@@ -408,8 +406,8 @@
   padding: 8px;
 }
 .dockTabs button[aria-pressed="true"] {
-  border-bottom: 2px solid var(--hot);
-  color: #e1dfd5;
+  border-bottom: 2px solid #d7a169;
+  color: #f3d1a4;
 }
 .researchchart {
   display: flex;
@@ -465,7 +463,7 @@
 }
 .capitalGuide span {
   position: absolute;
-  left: 0;
+  right: 0;
   bottom: 4px;
   font-size: 10px;
   color: #9ca5a9;
@@ -478,13 +476,9 @@
   width: 100%;
   height: 100%;
 }
-.monitorCurve polygon {
-  fill: #d7c5a5;
-  opacity: .045;
-}
 .monitorCurve polyline {
   fill: none;
-  stroke: #d7c5a5;
+  stroke: #dfb47f;
   stroke-width: 2;
   vector-effect: non-scaling-stroke;
 }
@@ -527,7 +521,7 @@
 .monitorPoint.confirmed {
   width: 9px;
   height: 9px;
-  background: #d7c5a5;
+  background: #deaf78;
   box-shadow: 0 0 0 4px #484036;
   border-color: #f2cb9f;
 }
@@ -562,7 +556,7 @@
   height: 6px;
   margin-left: 12px;
   border-radius: 50%;
-  background: #d7c5a5;
+  background: #deaf78;
 }
 .monitorLegend span:last-child {
   font-variant-numeric: tabular-nums;
@@ -605,7 +599,7 @@
   color: #e4e5e2;
 }
 .strategyKey:before {
-  border-top: 2px solid #d7c5a5;
+  border-top: 2px solid #e9b67e;
 }
 .indexKey:before {
   border-top: 2px solid #829bb4;
@@ -624,23 +618,22 @@
   stroke: #32363a;
 }
 .desk .primary {
-  background: #cbbfa8;
-  border-color: #cbbfa8;
-  color: #242621;
-  font-weight: 600;
+  background: #35312d;
+  color: #f1c993;
+  border-color: #655341;
 }
 .desk-library .deskLeft {
   overflow: hidden;
 }
 .memberTitle {
-  background: transparent;
-  padding: 6px var(--inset);
+  background: #292d30;
+  padding: 6px 15px;
   min-height: 42px;
   border-bottom: 1px solid var(--sep);
   flex: none;
 }
 .memberTitle h3 {
-  font-size: 15px;
+  font-size: 13px;
   font-weight: 590;
   white-space: nowrap;
 }
@@ -670,7 +663,7 @@
   height: 20px;
 }
 .desk-library .sheet td {
-  padding-block: clamp(7px, 1.1vh, 11px);
+  padding-block: 6px;
 }
 .healthyText {
   color: #8ac4a5;
@@ -706,11 +699,10 @@
   padding: 13px 15px 7px;
 }
 .quoteTop strong {
-  font: 520 clamp(24px, 2.25vw, 34px) Menlo, Consolas, monospace;
-  letter-spacing: -.06em;
+  font-size: 18px;
 }
 .quoteTop > div:last-child {
-  text-align: left;
+  text-align: right;
 }
 .quoteTop small {
   display: block;
@@ -726,11 +718,11 @@
   padding: 3px 7px;
 }
 .candleTools button[aria-pressed="true"] {
-  color: #e6e4d8;
+  color: #efc48c;
   background: #3c3935;
 }
 #memberPlot {
-  height: clamp(180px, 24vh, 228px);
+  height: 195px;
   display: flex;
   flex-direction: column;
   padding: 4px 8px;
@@ -774,7 +766,7 @@
 }
 .performance {
   padding: 0;
-  flex: 0 1 28%;
+  flex: 0 1 32%;
   min-height: 100px !important;
 }
 .reportStats {
@@ -794,7 +786,7 @@
   padding: 4px 12px;
 }
 .fillResult b {
-  font: 550 clamp(16px, 1.45vw, 22px) Menlo, Consolas, monospace;
+  font-size: 14px;
 }
 .tradeCanvas {
   padding: 0 5px;
@@ -804,7 +796,7 @@
 }
 .tradeCanvas .annotated,
 .tradeCanvas .pricePlot {
-  height: clamp(150px, 28vh, 265px);
+  height: clamp(150px, 27vh, 250px);
 }
 .stageDeck {
   min-height: 0;
@@ -868,10 +860,11 @@
 
 .ddStats {
   display: grid;
-  grid-template-columns: 1.55fr 1fr 1fr 1.2fr;
-  align-items: end;
-  gap: 10px;
-  padding: 5px var(--inset) 13px;
+  grid-template-columns: 1fr 1fr 1.15fr auto;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--sep);
 }
 .ddStats small,
 .ddStages small,
@@ -889,9 +882,9 @@
     monospace;
 }
 .desk-research {
-  --drawdown: #a7b3c0;
+  --drawdown: #b9a9e8;
 }
-.ddPlot {
+.ddDepth, .ddPlot {
   color: var(--drawdown);
 }
 .ddPlot .ddPlotHeading, .ddPlot .ddZeroLabel {
@@ -908,9 +901,9 @@
 .ddCursor, .ddTrough { fill: currentColor; }
 .ddPeak { fill: var(--pane); stroke: currentColor; stroke-width: 1.6; }
 .ddLocate {
-  color: #d5d6c9;
-  background: #292d2d;
-  border: 1px solid #454a47;
+  color: #dfbd94;
+  background: #302e29;
+  border: 1px solid #605341;
   font-size: 11px;
   padding: 4px 7px;
 }
@@ -937,16 +930,12 @@
   stroke-width: 3px;
 }
 #poolPane > .researchchart:has(.ddStats) {
-  flex: 1 0 auto;
-  min-height: min-content;
-  overflow: visible;
+  min-height: 408px;
 }
-.desk-research .researchchart > :not(.equityPlot) {
-  flex-shrink: 0;
+#poolPane > .researchchart:has(.ddStages) {
+  min-height: 495px;
 }
 .desk-research .researchchart .equityPlot {
-  flex: 1 0 215px;
-  height: 215px;
   min-height: 215px;
 }
 @media (max-width: 1000px) {
@@ -955,56 +944,4 @@
     padding-inline: 8px;
     gap: 5px;
   }
-}
-
-
-.desk button, .desk select, .desk input {
-  border-radius: 4px;
-}
-.deskActions > button, .deskActions > select {
-  min-height: 31px;
-}
-.deskActions .detailToggle { padding-inline: 8px; }
-.desk .panelHead .panelMeta { font-weight: 400; }
-.desk .deskLeft > .panel { background-color: transparent; }
-.monitorMetrics > div:first-child dd, .ddStats .endingEquity b {
-  font: 520 clamp(22px, 2.25vw, 34px) Menlo, Consolas, monospace;
-  letter-spacing: -.065em;
-}
-.quoteTop { justify-content: flex-start; align-items: flex-end; gap: 28px; padding: 2px var(--inset) 16px; }
-.quoteTop small { margin-bottom: 5px; }
-.quoteTop b { font: 500 18px Menlo, Consolas, monospace; }
-.quoteAsof { margin: 0; padding: 6px var(--inset) 13px; color: var(--muted); font-size: 11px; border-bottom: 1px solid var(--sep); }
-.ddSectionTitle { display: flex; align-items: center; justify-content: space-between; padding: 6px var(--inset); }
-.ddSectionTitle h3 { font-size: 13px; font-weight: 550; }
-.ddStages { background: transparent; }
-.monitorTable .sheet tr.total td { font-size: 11px; font-weight: 450; color: var(--muted); }
-.monitorTable .sheet tr.total .gain { color: var(--positive); }
-.monitorTable .sheet tr.total .loss { color: var(--negative); }
-.tradeCanvas .chartHead { padding: 8px 7px; }
-.dayFilters { padding-inline: var(--inset); }
-.dayFilters .dayScope { margin-left: auto; }
-.desk .sheet td { border-bottom-color: #2e3233; }
-@media (max-width: 1080px) {
-  .ddStats { grid-template-columns: 1.3fr 1fr; }
-  .deskDate { font-size: 11px; }
-}
-@media (max-height: 680px) {
-  .deskTools { height: 48px; }
-  .desk .panelHead { min-height: 36px; }
-}
-
-.monitorTick {
-  position: absolute;
-  right: 0;
-  transform: translateY(-50%);
-  font: 10px Menlo, Consolas, monospace;
-  color: var(--muted);
-}
-.monitorAxisDates {
-  display: flex;
-  justify-content: space-between;
-  padding: 4px 8%;
-  font: 10px Menlo, Consolas, monospace;
-  color: var(--muted);
 }
