@@ -20,10 +20,12 @@ type PerformanceSort = {
   direction: "ascending" | "descending";
 };
 
+export type BacktestOptions = Pick<Portfolio, "id" | "years" | "filters">;
+
 export function Research({
   p,
   portfolios,
-  switchPortfolio,
+  options,
   running,
   r,
   go,
@@ -36,15 +38,14 @@ export function Research({
   loading: boolean;
   p: Portfolio;
   portfolios: Portfolio[];
-  switchPortfolio: (id: number) => void;
+  options: BacktestOptions;
   running: boolean;
   r: Report | null;
   go: () => void;
-  run: (years: number, filters: boolean[]) => void;
+  run: (options: BacktestOptions) => void;
   busy: boolean;
 }) {
-  const [selectedYears, Y] = useState<number | null>(null),
-    [code, C] = useState(""),
+  const [code, C] = useState(""),
     [selectedBuyDate, setBuyDate] = useState<string | null>(null),
     [tradeSort, setTradeSort] = useState<TradeSort>({
       column: "买入日期",
@@ -52,18 +53,10 @@ export function Research({
     }),
     [order, setOrder] = useState<PerformanceSort | null>(null),
     [filterDialog, setFilterDialog] = useState(false);
-  const [experimentFilters, setExperimentFilters] = useState<boolean[] | null>(
-    null,
-  );
-  const filters = experimentFilters ?? p.filters;
+  const { years, filters } = options;
   const experimental = filters.some((on, i) => on !== p.filters[i]);
-  const years = selectedYears ?? r?.portfolio.years ?? p.years;
   function changeFilters(next: boolean[]) {
-    if (next.every((on, i) => on === filters[i])) return;
-    setExperimentFilters(
-      next.some((on, i) => on !== p.filters[i]) ? next : null,
-    );
-    run(years, next);
+    if (next.some((on, i) => on !== filters[i])) run({ ...options, filters: next });
   }
   useEffect(() => {
     C((current) => {
@@ -123,8 +116,8 @@ export function Research({
     <>
       <select
         aria-label="回测组合"
-        value={p.id}
-        onChange={(e) => switchPortfolio(Number(e.target.value))}
+        value={options.id}
+        onChange={(e) => run({ ...options, id: Number(e.target.value) })}
       >
         {portfolios.map((portfolio) => (
           <option key={portfolio.id} value={portfolio.id}>
@@ -136,11 +129,7 @@ export function Research({
         aria-label="回测时长"
         disabled={loading}
         value={years}
-        onChange={(e) => {
-          const next = Number(e.target.value);
-          Y(next);
-          run(next, filters);
-        }}
+        onChange={(e) => run({ ...options, years: Number(e.target.value) })}
       >
         {[1, 3, 5, 10].map((y) => (
           <option key={y} value={y}>
@@ -154,7 +143,7 @@ export function Research({
       <button
         className="primary"
         disabled={busy || loading}
-        onClick={() => run(years, filters)}
+        onClick={() => run(options)}
       >
         {running ? "正在获取日线并回放…" : "运行回测"}
       </button>
@@ -165,7 +154,7 @@ export function Research({
       {filterDialog && (
         <Modal title="回测信号过滤" close={() => setFilterDialog(false)}>
           <h2>回测信号过滤</h2>
-          <p>{p.name} · 修改后自动回测。切换组合或离开回测页后恢复组合默认。</p>
+          <p>{p.name} · 修改后自动回测。切换组合会沿用当前过滤条件。退出回测页后，本次临时设置失效。</p>
           {filterNames.map((name, i) => (
             <label key={name}>
               <input

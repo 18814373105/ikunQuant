@@ -20,17 +20,14 @@ import { Edit, blank } from "./Edit";
 import { Dashboard } from "./Dashboard";
 import { Ledger } from "./Ledger";
 import { Library } from "./Library";
-import { Research } from "./Research";
+import { Research, type BacktestOptions } from "./Research";
 import { useSpotQuotes, SpotPrice } from "./spotQuotes";
 import { SignalChart } from "./SignalChart";
 import { DeskIcon, workspaceNames, type Workspace } from "./Desk";
 import "./style.css";
 import "./desk.css";
 type Page = "home" | "library" | "research" | "ledger" | "signal";
-type BacktestRequest = {
-  id: number;
-  years: number;
-  filters: boolean[];
+type BacktestRequest = BacktestOptions & {
   view: number;
 };
 function App() {
@@ -50,6 +47,7 @@ function App() {
     [deleteError, setDeleteError] = useState(""),
     [edit, V] = useState<Portfolio | null>(null),
     [r, R] = useState<Report | null>(null),
+    [backtestOptions, setBacktestOptions] = useState<BacktestOptions | null>(null),
     [reportLoading, setReportLoading] = useState(false),
     [journal, J] = useState<Entry[]>([]),
     [entry, Q] = useState<Entry | null>(null),
@@ -182,11 +180,11 @@ function App() {
         if (pg === "research") {
           const portfolio = all.find((item) => item.id === n);
           if (portfolio)
-            void execute(
-              n,
-              rep?.portfolio.years ?? portfolio.years,
-              portfolio.filters,
-            );
+            void execute({
+              id: n,
+              years: rep?.portfolio.years ?? portfolio.years,
+              filters: portfolio.filters,
+            });
         }
       }
     } catch (ex) {
@@ -198,11 +196,23 @@ function App() {
   function openBacktest(n: number, code = "") {
     setLibraryId(n);
     setResearchCode(code);
+    setBacktestOptions(null);
     void openReport("research", n);
   }
-  async function execute(n: number, years: number, filters: boolean[]) {
-    pendingRun.current = { id: n, years, filters, view: serial.current };
-    setRunningId(n);
+  function changeBacktest(options: BacktestOptions) {
+    if (options.id !== id) {
+      route("research", options.id);
+      setLibraryId(options.id);
+      setResearchCode("");
+      setReportLoading(false);
+      R(null);
+    }
+    void execute(options);
+  }
+  async function execute(options: BacktestOptions) {
+    setBacktestOptions(options);
+    pendingRun.current = { ...options, view: serial.current };
+    setRunningId(options.id);
     E("");
     if (drainingRuns.current) return;
     drainingRuns.current = true;
@@ -378,11 +388,11 @@ function App() {
             key={p.id}
             p={p}
             portfolios={all}
-            switchPortfolio={openBacktest}
+            options={backtestOptions ?? { id: p.id, years: p.years, filters: p.filters }}
             running={runningId === p.id}
             r={r}
             busy={!!busy}
-            run={(years, filters) => execute(id, years, filters)}
+            run={changeBacktest}
             loading={reportLoading}
             initialCode={researchCode}
             go={() => route("library")}
