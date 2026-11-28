@@ -45,7 +45,7 @@ fn obtain(
         }
     }
 }
-fn close_cutoff(stamp: chrono::DateTime<chrono::FixedOffset>) -> NaiveDate {
+pub(crate) fn close_cutoff(stamp: chrono::DateTime<chrono::FixedOffset>) -> NaiveDate {
     stamp.date_naive() - Days::new(u64::from(stamp.hour() < 15))
 }
 

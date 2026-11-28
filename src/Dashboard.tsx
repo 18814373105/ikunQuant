@@ -1,8 +1,8 @@
 import { useEffect, useState } from "react";
-import { TodaySignals } from "./TodaySignals";
+import { RecentSignals } from "./RecentSignals";
 import {
   shanghaiDay,
-  todaySignals,
+  recentSignals,
   type SignalRequest,
 } from "./monitorSignals";
 import { Desk } from "./Desk";
@@ -69,7 +69,8 @@ export function Dashboard({
     };
   }, [tab, selected]);
   const day = shanghaiDay.format(new Date(spot.now));
-  const today = todaySignals(monitors, day);
+  const recent = recentSignals(monitors);
+  const today = recent.filter((s) => s.event.day === day);
   const valued = monitors.filter((m) => m.summary);
   const value = valued.reduce((sum, m) => sum + m.summary!.value, 0);
   const capital = valued.reduce((sum, m) => sum + m.portfolio.capital, 0);
@@ -77,10 +78,10 @@ export function Dashboard({
   const account = selected?.summary;
   const inspector = (
     <>
-      <TodaySignals
+      <RecentSignals
         key={signalRequest?.sequence ?? 0}
         monitors={monitors}
-        signals={today}
+        signals={recent}
         day={day}
         loaded={loaded}
         request={signalRequest}
@@ -168,9 +169,9 @@ export function Dashboard({
         <>
           监控 {monitors.length} 个组合　/　
           <span className="buy">
-            买点 {today.filter((s) => s.event.kind === "买点成立").length}
+            今日买点 {today.filter((s) => s.event.kind === "买点成立").length}
           </span>
-          　卖点 {today.filter((s) => s.event.kind === "卖点成立").length}
+          　今日卖点 {today.filter((s) => s.event.kind === "卖点成立").length}
         </>
       }
       inspector={inspector}

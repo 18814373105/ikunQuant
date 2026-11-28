@@ -239,11 +239,28 @@ pub struct MonitorView {
     pub days: i64,
 }
 pub fn dashboard(c: &Connection) -> Result<Vec<MonitorView>> {
+    let stamp = now();
+    let cutoff = crate::service::close_cutoff(stamp).to_string();
+    let calendar = cache(c, "sh000001")?;
+    let sessions: Vec<_> = calendar
+        .iter()
+        .flat_map(|q| q.bars.iter().rev())
+        .filter(|bar| bar.date <= cutoff)
+        .take(5)
+        .map(|bar| &bar.date)
+        .collect();
+    let session_dates = serde_json::to_string(&sessions)?;
+    let mut recent = c.prepare(
+        "SELECT body FROM journal
+         WHERE portfolio=?1 AND round=?2 AND day IN (SELECT value FROM json_each(?3))
+           AND kind IN ('买点成立','卖点成立')
+         ORDER BY day DESC,code,kind",
+    )?;
     let mut result = vec![];
     for p in list(c)?.into_iter().filter(|p| p.started.is_some()) {
         let round = p.started.as_ref().unwrap();
         let r = latest(c, p.id, "monitor", round)?;
-        let today = now().date_naive();
+        let today = stamp.date_naive();
         let error = c
             .query_row(
                 "SELECT body FROM checks WHERE portfolio=? AND round=? AND day=?",
@@ -255,19 +272,12 @@ pub fn dashboard(c: &Connection) -> Result<Vec<MonitorView>> {
         let days = chrono::DateTime::parse_from_rfc3339(round)
             .map(|t| (now() - t).num_days().max(0))
             .unwrap_or(0);
-        let events = r
-            .as_ref()
-            .map(|report| {
-                report
-                    .events
-                    .iter()
-                    .filter(|e| {
-                        e.day == report.asof && matches!(e.kind.as_str(), "买点成立" | "卖点成立")
-                    })
-                    .cloned()
-                    .collect()
-            })
-            .unwrap_or_default();
+        let events = recent
+            .query_map(params![p.id, round, session_dates], |row| {
+                row.get::<_, String>(0)
+            })?
+            .map(|row| Ok(serde_json::from_str(&row?)?))
+            .collect::<Result<Vec<Event>>>()?;
         result.push(MonitorView {
             portfolio: p,
             days,
@@ -377,6 +387,73 @@ mod persistence_tests {
         drop(c);
         std::fs::remove_file(path).unwrap();
     }
+    #[test]
+    fn dashboard_uses_five_market_sessions_and_the_active_monitor_round() {
+        let path = std::env::temp_dir().join(format!("recent-signals-{}.db", std::process::id()));
+        init(&path).unwrap();
+        let mut c = db(&path).unwrap();
+        let p = get(&c, 1).unwrap();
+        let p = save(&mut c, p, true).unwrap();
+        let round = p.started.as_deref().unwrap();
+        let days = [
+            "2025-09-25",
+            "2025-09-26",
+            "2025-09-29",
+            "2025-09-30",
+            "2025-10-09",
+            "2025-10-10",
+        ];
+        let q = QuoteSet {
+            symbol: "sh000001".into(),
+            name: String::new(),
+            source: "fixture".into(),
+            invalid_days: vec![],
+            from: days[0].into(),
+            through: days[5].into(),
+            bars: days.iter().map(|d| bar(d, 10., 11., 11., 10.)).collect(),
+        };
+        cache_put(&c, &q, None).unwrap();
+        for (day, run, kind) in [
+            (days[0], round, "买点成立"),
+            (days[1], round, "卖点成立"),
+            (days[3], round, "模拟买入"),
+            (days[4], "old", "卖点成立"),
+            (days[4], round, "买点成立"),
+        ] {
+            let event = Event {
+                day: day.into(),
+                code: "600000".into(),
+                kind: kind.into(),
+                price: 10.,
+                qty: 0,
+                why: String::new(),
+            };
+            c.execute(
+                "INSERT INTO journal VALUES(?,?,?,?,?,?)",
+                params![
+                    p.id,
+                    run,
+                    day,
+                    event.code,
+                    kind,
+                    serde_json::to_string(&event).unwrap()
+                ],
+            )
+            .unwrap();
+        }
+        let views = dashboard(&c).unwrap();
+        let view = views.iter().find(|m| m.portfolio.id == p.id).unwrap();
+        assert_eq!(
+            view.events
+                .iter()
+                .map(|e| (&e.day[..], &e.kind[..]))
+                .collect::<Vec<_>>(),
+            [(days[4], "买点成立"), (days[1], "卖点成立")]
+        );
+        drop(c);
+        std::fs::remove_file(path).unwrap();
+    }
+
     #[test]
     fn replay_is_idempotent_and_failed_write_rolls_back() {
         let path =

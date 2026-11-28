@@ -321,7 +321,14 @@
   margin-left: auto;
   text-align: right;
 }
-.todaySignals {
+.signalSession {
+  padding: 4px 12px;
+  border-bottom: 1px solid var(--sep);
+  color: var(--muted);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+.recentSignals {
   height: 45%;
   min-height: 95px;
   overflow: auto;

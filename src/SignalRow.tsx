@@ -1,5 +1,5 @@
 import { cname, eventSide, px } from "./types";
-import type { DaySignal } from "./monitorSignals";
+import type { MonitorSignal } from "./monitorSignals";
 import "./signalRow.css";
 
 export function SignalRow({
@@ -7,7 +7,7 @@ export function SignalRow({
   expanded,
   onClick,
 }: {
-  signal: DaySignal;
+  signal: MonitorSignal;
   expanded?: boolean;
   onClick: () => void;
 }) {

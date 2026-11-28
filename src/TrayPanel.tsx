@@ -4,7 +4,7 @@ import { invoke as native } from "@tauri-apps/api/core";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { invoke } from "./api";
 import { type Monitor } from "./types";
-import { shanghaiDay, todaySignals } from "./monitorSignals";
+import { shanghaiDay, recentSignals } from "./monitorSignals";
 import { SignalRow } from "./SignalRow";
 import "./tray.css";
 
@@ -58,7 +58,7 @@ function TrayPanel() {
     };
   }, []);
 
-  const signals = todaySignals(items ?? [], day);
+  const signals = recentSignals(items ?? []).filter((s) => s.event.day === day);
   const [openError, setOpenError] = useState("");
   function openWorkspace(signalKey: string | null = null) {
     setOpenError("");
@@ -152,7 +152,7 @@ function TrayPanel() {
         </div>
       ) : (
         <button className="more" onClick={() => openWorkspace()}>
-          {items ? `查看全部 ${signals.length} 条信号` : "查看全部信号"}　→
+          查看全部近期信号　→
         </button>
       )}
       <footer>
