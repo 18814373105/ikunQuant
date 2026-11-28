@@ -7,6 +7,8 @@ import {
   type ReactNode,
 } from "react";
 import { type Report, type Trade, money, cname, color } from "./types";
+import { drawdown, drawdownPercent } from "./drawdown";
+import { DrawdownPlot } from "./DrawdownPlot";
 import { invoke } from "./api";
 import { PanelHead, signed } from "./Sheets";
 export function EquityReview({
@@ -38,38 +40,30 @@ export function EquityReview({
   }, []);
   const left = 10,
     right = Math.max(50, size.w - 57),
-    bottom = Math.max(38, size.h - 25);
-  const { from, trough, depth } = useMemo(() => {
-    let peak = 0,
-      from = 0,
-      trough = 0,
-      depth = 0;
-    points.forEach((d, i) => {
-      if (d.value >= points[peak].value) peak = i;
-      const loss = 1 - d.value / points[peak].value;
-      if (loss > depth) {
-        depth = loss;
-        from = peak;
-        trough = i;
-      }
-    });
-    return { from, trough, depth };
-  }, [points]);
+    axisBottom = Math.max(38, size.h - 25),
+    bottom = onTrade ? Math.max(38, axisBottom * 0.58) : axisBottom;
+  const episode = useMemo(() => drawdown(points), [points]);
+  const { from, trough, depth, recovery } = episode;
+  const [focused, setFocused] = useState(false);
   const [day, D] = useState(n - 1),
     [hover, H] = useState<number | null>(null);
   const i = Math.min(n - 1, day),
     point = points[i],
     last = points[n - 1];
-  const [symbol, setSymbol] = useState("sh000300");
+  const [symbol, setSymbol] = useState("");
   const [unit, setUnit] = useState<"%" | "元">("%");
   const [quotes, setQuotes] = useState<Record<string, number>>({});
-  const [status, setStatus] = useState("正在读取指数…");
+  const [status, setStatus] = useState("");
   const [attempt, retry] = useState(0);
   const firstDate = points[0].date,
     lastDate = last.date;
   useEffect(() => {
     let active = true;
     setQuotes({});
+    if (!symbol) {
+      setStatus("");
+      return;
+    }
     setStatus("正在读取指数…");
     invoke<Record<string, number>>("benchmark_closes", {
       symbol,
@@ -201,9 +195,10 @@ export function EquityReview({
             onChange={(e) => {
               setSymbol(e.target.value);
               setQuotes({});
-              setStatus("正在读取指数…");
+              setStatus(e.target.value ? "正在读取指数…" : "");
             }}
           >
+            <option value="">无</option>
             <option value="sh000300">沪深300</option>
             <option value="sh000001">上证指数</option>
           </select>
@@ -220,6 +215,36 @@ export function EquityReview({
           </div>
         </div>
       </PanelHead>
+      {onTrade && (
+        <div className="ddStats">
+          <div>
+            <small>组合收益率</small>
+            <b className={color(last.value - capital)}>
+              {signed((last.value / capital - 1) * 100)}%
+            </b>
+          </div>
+          <div>
+            <small>最大回撤</small>
+            <b className="ddDepth">{drawdownPercent(depth)}</b>
+          </div>
+          <div>
+            <small>峰谷损失 / 元</small>
+            <b>{money(episode.amount)}</b>
+          </div>
+          <button
+            className="ddLocate"
+            disabled={!depth}
+            aria-pressed={focused}
+            onClick={() => {
+              setFocused(!focused);
+              H(null);
+              D(focused ? n - 1 : trough);
+            }}
+          >
+            {focused ? "收起区间" : "定位区间"}
+          </button>
+        </div>
+      )}
       <div className="comparisonMetrics">
         <div>
           <small className="strategyKey">{r.portfolio.name}</small>
@@ -227,25 +252,31 @@ export function EquityReview({
             {valueLabel(strategyValue)}
           </b>
         </div>
-        <div>
-          <small className="indexKey">
-            {indexName}
-            {percent ? "收益" : "等值权益"}
-          </small>
-          <b
-            className={
-              percent && benchmarkValue !== null ? color(benchmarkValue) : ""
-            }
-          >
-            {valueLabel(benchmarkValue)}
-          </b>
-        </div>
-        <div>
-          <small>{percent ? "收益差 / 百分点" : "权益差 / 元"}</small>
-          <b className={delta === null ? "" : color(delta)}>
-            {delta === null ? "—" : signed(delta)}
-          </b>
-        </div>
+        {symbol && (
+          <>
+            <div>
+              <small className="indexKey">
+                {indexName}
+                {percent ? "收益" : "等值权益"}
+              </small>
+              <b
+                className={
+                  percent && benchmarkValue !== null
+                    ? color(benchmarkValue)
+                    : ""
+                }
+              >
+                {valueLabel(benchmarkValue)}
+              </b>
+            </div>
+            <div>
+              <small>{percent ? "收益差 / 百分点" : "权益差 / 元"}</small>
+              <b className={delta === null ? "" : color(delta)}>
+                {delta === null ? "—" : signed(delta)}
+              </b>
+            </div>
+          </>
+        )}
       </div>
       <svg
         ref={chart}
@@ -253,7 +284,7 @@ export function EquityReview({
         viewBox={`0 0 ${size.w} ${size.h}`}
         preserveAspectRatio="none"
         role="img"
-        aria-label={`策略与${indexName}同期对比，点击锁定日期，左右键逐日移动`}
+        aria-label={`组合权益${symbol ? "与" + indexName + "同期对比" : ""}${onTrade ? "与每日回撤" : ""}，点击锁定日期，左右键逐日移动`}
         tabIndex={0}
         onPointerMove={(e) => H(locate(e.clientX, e.currentTarget))}
         onPointerLeave={() => H(null)}
@@ -277,6 +308,17 @@ export function EquityReview({
             <stop offset="1" stopColor="#e9b67e" stopOpacity="0" />
           </linearGradient>
         </defs>
+        {focused && (
+          <rect
+            className="ddInterval"
+            x={x(from)}
+            y={10}
+            width={x(trough) - x(from)}
+            height={axisBottom - 10}
+            fill="var(--drawdown)"
+            opacity=".09"
+          />
+        )}
         {gridValues.map((v) => (
           <g key={v}>
             <path
@@ -293,13 +335,15 @@ export function EquityReview({
           d={strategyPath + ` L${x(n - 1)} ${bottom}H${x(0)}Z`}
           fill={`url(#${gradient})`}
         />
-        <path
-          data-series="benchmark"
-          d={indexPath}
-          fill="none"
-          stroke="#829bb4"
-          strokeWidth="1.6"
-        />
+        {symbol && (
+          <path
+            data-series="benchmark"
+            d={indexPath}
+            fill="none"
+            stroke="#829bb4"
+            strokeWidth="1.6"
+          />
+        )}
         <path d={strategyPath} fill="none" stroke="#e9b67e" strokeWidth="2" />
         <circle cx={x(n - 1)} cy={y(strategy[n - 1])} r="3" fill="#f5c991" />
         {firstMonitoringPoint && (
@@ -326,9 +370,57 @@ export function EquityReview({
             fill="#93c7ce"
           />
         )}
+        {onTrade && (
+          <DrawdownPlot
+            episode={episode}
+            x={x}
+            left={left}
+            right={right}
+            top={bottom + 32}
+            bottom={axisBottom}
+            index={readIndex}
+            focused={focused}
+          />
+        )}
+        {focused &&
+          ([
+            [from, "前高"],
+            [trough, "谷底"],
+            [recovery, "收复"],
+          ] as const).map(([j, name], k) => {
+            if (j < 0) return null;
+            const xx = x(j),
+              yy = y(strategy[j]);
+            const nearPrior = k > 0 && xx - x(k === 1 ? from : trough) < 38;
+            return (
+              <g key={name} data-stage={name}>
+                <title>
+                  {name}　{points[j].date}　¥{money(points[j].value)}
+                </title>
+                <path
+                  d={`M${xx} ${yy}V${axisBottom}`}
+                  stroke="#78857f"
+                  strokeDasharray="2 4"
+                />
+                <circle cx={xx} cy={yy} r="3" fill="#f0c595" />
+                <text
+                  className="ddStageLabel"
+                  x={Math.max(left + 13, Math.min(right - 13, xx))}
+                  y={
+                    nearPrior
+                      ? Math.min(bottom + 3, yy + 15)
+                      : Math.max(11, yy - 9)
+                  }
+                  textAnchor="middle"
+                >
+                  {name}
+                </text>
+              </g>
+            );
+          })}
         {(hover !== null || i !== n - 1) && (
           <path
-            d={`M${x(readIndex)} 10V${bottom}`}
+            d={`M${x(readIndex)} 10V${axisBottom}`}
             stroke="#b1b5b7"
             strokeDasharray="3 3"
           />
@@ -352,7 +444,7 @@ export function EquityReview({
           </text>
         ))}
       </svg>
-      {(status || benchmarkValue === null) && (
+      {symbol && (status || benchmarkValue === null) && (
         <div className="indexStatus">
           {status || "该日缺少指数收盘价"}{" "}
           {status && status !== "正在读取指数…" && (
@@ -369,44 +461,56 @@ export function EquityReview({
       <div className="hint">
         {selected.date}　策略权益 ¥{money(selected.value)}　现金 ¥
         {money(selected.cash)}
+        {onTrade && "　回撤 " + drawdownPercent(episode.daily[readIndex])}
       </div>
-      {onTrade && (
-        <details className="equityMore">
-          <summary>回撤与持仓明细</summary>
-          <div className="hint">基准按首日收盘起算，以相同期初资金折算。</div>
-          <div className="lensbar">
-            <button onClick={() => D(trough)}>
-              定位最大回撤　−{money(depth * 100)}%
-            </button>
-            <small>
-              峰值 {points[from].date} → 谷底 {points[trough].date}
-            </small>
+      {focused && (
+        <div className="ddStages">
+          <div>
+            <small>前高</small>
+            <b>{points[from].date}</b>
+            <span>¥{money(points[from].value)}</span>
           </div>
-          <details className="dateMore">
-            <summary>查看锁定日的持仓与成交</summary>
-            <div className="dateInfo">
-              <b>
-                {point.date}　¥{money(point.value)}
-              </b>
-              <p>当日收盘持仓 {point.held.length} 只</p>
-              {involved.map(({ t, v }) => (
-                <button
-                  className="exposure"
-                  key={t.code + t.bought}
-                  onClick={() => onTrade(t)}
-                >
-                  <span>
-                    {cname(r.portfolio, t.code)}{" "}
-                    <small>
-                      {t.sold === point.date ? "当日平仓" : "持仓中"}
-                    </small>
-                  </span>
-                  <b className={color(v)}>{signed(v)} ›</b>
-                </button>
-              ))}
-              {!involved.length && <small>本日无持仓或平仓交易。</small>}
-            </div>
-          </details>
+          <div>
+            <small>谷底</small>
+            <b>{points[trough].date}</b>
+            <span>
+              ¥{money(points[trough].value)} · 下行 {trough - from} 个交易日
+            </span>
+          </div>
+          <div>
+            <small>收复前高</small>
+            <b>{recovery < 0 ? "尚未收复" : points[recovery].date}</b>
+            <span>
+              {recovery < 0
+                ? "截至回测期末"
+                : "谷底后 " + (recovery - trough) + " 个交易日"}
+            </span>
+          </div>
+        </div>
+      )}
+      {onTrade && (
+        <details className="equityMore dateMore">
+          <summary>查看锁定日的持仓与成交</summary>
+          <div className="dateInfo">
+            <b>
+              {point.date}　¥{money(point.value)}
+            </b>
+            <p>当日收盘持仓 {point.held.length} 只</p>
+            {involved.map(({ t, v }) => (
+              <button
+                className="exposure"
+                key={t.code + t.bought}
+                onClick={() => onTrade(t)}
+              >
+                <span>
+                  {cname(r.portfolio, t.code)}{" "}
+                  <small>{t.sold === point.date ? "当日平仓" : "持仓中"}</small>
+                </span>
+                <b className={color(v)}>{signed(v)} ›</b>
+              </button>
+            ))}
+            {!involved.length && <small>本日无持仓或平仓交易。</small>}
+          </div>
         </details>
       )}
     </section>

@@ -857,3 +857,91 @@
     grid-template-columns: minmax(0, 1fr);
   }
 }
+
+.ddStats {
+  display: grid;
+  grid-template-columns: 1fr 1fr 1.15fr auto;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--sep);
+}
+.ddStats small,
+.ddStages small,
+.ddStages span {
+  display: block;
+  font-size: 11px;
+  color: var(--muted);
+}
+.ddStats b {
+  display: block;
+  margin-top: 4px;
+  font:
+    550 clamp(13px, 1.36vw, 21px) Menlo,
+    Consolas,
+    monospace;
+}
+.desk-research {
+  --drawdown: #b9a9e8;
+}
+.ddDepth, .ddPlot {
+  color: var(--drawdown);
+}
+.ddPlot .ddPlotHeading, .ddPlot .ddZeroLabel {
+  fill: #d1d3d8;
+}
+.ddPlot .ddReadout {
+  fill: currentColor;
+  font-variant-numeric: tabular-nums;
+}
+.ddArea { fill: currentColor; opacity: .17; }
+.ddLine { fill: none; stroke: currentColor; stroke-width: 1.6; }
+.ddGrid { stroke: #45424c; stroke-dasharray: 3 4; }
+.ddZero { stroke: #94959c; }
+.ddCursor, .ddTrough { fill: currentColor; }
+.ddPeak { fill: var(--pane); stroke: currentColor; stroke-width: 1.6; }
+.ddLocate {
+  color: #dfbd94;
+  background: #302e29;
+  border: 1px solid #605341;
+  font-size: 11px;
+  padding: 4px 7px;
+}
+.ddStages {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  padding: 8px 14px;
+  background: #242a2b;
+  border-top: 1px solid var(--sep);
+}
+.ddStages b {
+  display: block;
+  font:
+    12px Menlo,
+    Consolas,
+    monospace;
+  margin: 4px 0;
+}
+.equityPlot .ddStageLabel {
+  fill: #e4cfb1;
+  paint-order: stroke;
+  stroke: var(--pane);
+  stroke-width: 3px;
+}
+#poolPane > .researchchart:has(.ddStats) {
+  min-height: 408px;
+}
+#poolPane > .researchchart:has(.ddStages) {
+  min-height: 495px;
+}
+.desk-research .researchchart .equityPlot {
+  min-height: 215px;
+}
+@media (max-width: 1000px) {
+  .ddStats,
+  .ddStages {
+    padding-inline: 8px;
+    gap: 5px;
+  }
+}
