@@ -1,12 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   CandlestickSeries, ColorType, createChart, createSeriesMarkers, HistogramSeries,
-  LineSeries, type IChartApi, type SeriesMarker, type Time,
+  LineSeries, type IChartApi, type ISeriesApi, type MouseEventHandler, type SeriesMarker, type Time,
 } from "lightweight-charts";
 import { invoke } from "./api";
 import { CandleReadout } from "./CandleReadout";
 import { candleColor, candleColors } from "./candleColors";
 import { eventLabel, eventSide, px, reason, type Bar, type Entry, type Report } from "./types";
+import { MarkerReview, markerTrade } from "./MarkerReview";
 import "./stockHistory.css";
 
 const averages = [
@@ -15,6 +16,23 @@ const averages = [
   { days: 120, color: "#d8b16c" },
 ] as const;
 const emptyBars: Bar[] = [];
+
+const markerId = (e: Entry) => e.day + "/" + e.kind;
+
+function showYear(chart: IChartApi, bars: Bar[], start: number) {
+  const last = bars.at(-1);
+  if (!last || start < 0) return;
+  const cutoff = new Date(last.date + "T00:00:00Z");
+  const month = cutoff.getUTCMonth();
+  cutoff.setUTCFullYear(cutoff.getUTCFullYear() - 1);
+  if (cutoff.getUTCMonth() !== month) cutoff.setUTCDate(0);
+  const since = cutoff.toISOString().slice(0, 10);
+  const first = Math.max(start, bars.findIndex(b => b.date >= since));
+  chart.timeScale().setVisibleLogicalRange({
+    from: first - start - 0.5,
+    to: bars.length - 1 - start + 1.5,
+  });
+}
 
 function average(bars: Bar[], days: number) {
   let sum = 0;
@@ -87,13 +105,20 @@ function HistoryPrices({ report, code, full, signals }: {
                : e.kind === "模拟买入" || e.kind === "模拟卖出"))
       .sort((a, b) => a.day.localeCompare(b.day));
   }, [bars, start, report.events, code, signals]);
+  const [selectedId, selectMarker] = useState("");
+  useEffect(() => { selectMarker(""); }, [signals]);
+  const [view, setView] = useState<{ first: string; last: string } | null>(null);
+  const selected = marked.find(e => markerId(e) === selectedId);
+  const trade = selected && markerTrade(report.trades, selected);
   const [hover, setHover] = useState<string | null>(null);
   const host = useRef<HTMLDivElement>(null);
   const api = useRef<IChartApi | null>(null);
+  const candleApi = useRef<ISeriesApi<"Candlestick"> | null>(null);
   const markerApi = useRef<ReturnType<typeof createSeriesMarkers<Time>> | null>(null);
 
   useEffect(() => {
     setHover(null);
+    setView(null);
     if (!host.current || start < 0) return;
     const chart = createChart(host.current, {
       autoSize: true,
@@ -110,6 +135,7 @@ function HistoryPrices({ report, code, full, signals }: {
       downColor: candleColors.down, borderDownColor: candleColors.down, wickDownColor: candleColors.down,
       priceLineVisible: false, priceFormat: { type: "price", precision: 3, minMove: 0.001 },
     });
+    candleApi.current = candles;
     const visible = bars.slice(start);
     candles.setData(visible.map(b => ({ ...b, time: b.date, ...(b.open === b.close && {
       color: candleColors.flat, wickColor: candleColors.flat, borderColor: candleColors.flat,
@@ -129,24 +155,63 @@ function HistoryPrices({ report, code, full, signals }: {
     chart.panes()[0].setStretchFactor(4);
     chart.panes()[1].setStretchFactor(1);
     markerApi.current = createSeriesMarkers(candles, []);
-    chart.timeScale().fitContent();
+    chart.timeScale().subscribeVisibleLogicalRangeChange(range => {
+      if (!range) return;
+      const first = visible[Math.max(0, Math.ceil(range.from))]?.date;
+      const last = visible[Math.min(visible.length - 1, Math.floor(range.to))]?.date;
+      setView(first && last ? { first, last } : null);
+    });
+    showYear(chart, bars, start);
     chart.subscribeCrosshairMove(e => {
       const candle = e.seriesData.get(candles);
       setHover(candle && typeof candle.time === "string" ? candle.time : null);
     });
-    return () => { markerApi.current = null; api.current = null; chart.remove(); };
+    return () => { candleApi.current = null; markerApi.current = null; api.current = null; chart.remove(); };
   }, [bars, series, start]);
 
   useEffect(() => {
     const markers: SeriesMarker<Time>[] = marked.map(e => {
       const buy = eventSide(e.kind) === "buy";
-      return { time: e.day, position: buy ? "belowBar" : "aboveBar",
+      return { id: markerId(e), size: e === selected ? 1.6 : 1, time: e.day, position: buy ? "belowBar" : "aboveBar",
         shape: buy ? "arrowUp" : "arrowDown", color: buy ? candleColors.up : candleColors.down,
         text: signals ? e.kind.slice(0, 2) : buy ? "买" : "卖" };
     });
-    const scale = api.current?.timeScale();
+    const chart = api.current;
+    if (!chart) return;
+    const scale = chart.timeScale();
     const overlay = markerApi.current;
-    if (!scale || !overlay) return;
+    if (!overlay) return;
+    // Add the selected trade's anchor only where its actual session exists.
+    if (trade && selected) {
+      const anchor = trade.anchor.date;
+      if (start >= 0 && anchor >= bars[start].date && bars.some(b => b.date === anchor)) {
+        markers.push({ id: "selected-entry-anchor", time: anchor, position: "belowBar",
+          shape: "circle", color: "#edbd73", text: "下跌锚点" });
+        markers.sort((a, b) => String(a.time).localeCompare(String(b.time)));
+      }
+    }
+    const pick: MouseEventHandler<Time> = e => {
+      if (e.paneIndex !== 0) return;
+      const hit = e.hoveredInfo?.objectId;
+      if (hit === "selected-entry-anchor") return;
+      if (typeof hit === "string" && marked.some(item => markerId(item) === hit)) {
+        selectMarker(hit);
+      } else {
+        const sameDay = marked.filter(item => item.day === e.time);
+        if (sameDay.length === 1) {
+          selectMarker(markerId(sameDay[0]));
+        } else if (sameDay.length > 1 && e.point) {
+          // A moving average may take the hit over same-session buy/sell arrows.
+          const price = candleApi.current?.coordinateToPrice(e.point.y);
+          const bar = bars.find(b => b.date === e.time);
+          if (price == null || !bar) return;
+          const side = price > bar.high ? "sell" : price < bar.low ? "buy" : null;
+          const item = sameDay.find(entry => eventSide(entry.kind) === side);
+          if (item) selectMarker(markerId(item));
+        }
+      }
+    };
+    chart.subscribeClick(pick);
     let lastDense: boolean | undefined;
     const updateLabels = () => {
       const range = scale.getVisibleLogicalRange();
@@ -157,12 +222,27 @@ function HistoryPrices({ report, code, full, signals }: {
     };
     updateLabels();
     scale.subscribeVisibleLogicalRangeChange(updateLabels);
-    return () => scale.unsubscribeVisibleLogicalRangeChange(updateLabels);
-  }, [marked, signals]);
+    return () => {
+      chart.unsubscribeClick(pick);
+      scale.unsubscribeVisibleLogicalRangeChange(updateLabels);
+    };
+  }, [bars, start, marked, signals, selected, trade]);
 
   const index = hover ? bars.findIndex(b => b.date === hover) : bars.length - 1;
   const bar = start >= 0 ? bars[index] : undefined;
   const onDay: Entry[] = bar ? marked.filter(e => e.day === bar.date) : [];
+  function chooseFromList(id: string) {
+    selectMarker(id);
+    const event = marked.find(e => markerId(e) === id);
+    const scale = api.current?.timeScale();
+    const range = scale?.getVisibleLogicalRange();
+    if (!event || !scale || !range) return;
+    const i = bars.findIndex(b => b.date === event.day) - start;
+    if (i >= range.from && i <= range.to) return;
+    const width = range.to - range.from;
+    const from = Math.max(-0.5, Math.min(i - width / 2, bars.length - start - width));
+    scale.setVisibleLogicalRange({ from, to: from + width });
+  }
   function zoom(factor: number) {
     const scale = api.current?.timeScale(), range = scale?.getVisibleLogicalRange();
     if (!scale || !range) return;
@@ -189,12 +269,21 @@ function HistoryPrices({ report, code, full, signals }: {
         </div>}
       </div>
       <div className="historyFoot">
-        <span>{bar && <>{bars[start].date} — {bars.at(-1)!.date}　·　</>}
-          {bar ? `${bars.length - start} 根日线　·　${marked.length} 个标记` : "日 K"}</span>
+        <span>{view && <>视区 {view.first} — {view.last}　·　</>}
+          {bar ? `共 ${marked.length} 个标记` : "日 K"}</span>
+        <select aria-label="选择复盘标记" disabled={!marked.length} value={selected ? selectedId : ""}
+          onChange={e => chooseFromList(e.target.value)}>
+          <option value="">点选买卖标记复盘</option>
+          {marked.slice().reverse().map(e => <option key={markerId(e)} value={markerId(e)}>
+            {e.day} · {eventLabel(e.kind)}
+          </option>)}
+        </select>
         <div><button disabled={!bar} onClick={() => zoom(0.7)}>放大</button>
           <button disabled={!bar} onClick={() => zoom(1.4)}>缩小</button>
+          <button disabled={!bar} onClick={() => { if (api.current) showYear(api.current, bars, start); }}>近一年</button>
           <button disabled={!bar} onClick={() => api.current?.timeScale().fitContent()}>全览</button></div>
       </div>
+      {selected && <MarkerReview event={selected} trade={trade} report={report} close={() => selectMarker("")} />}
       <div className="historyNote">
         <span>{onDay.length ? onDay.map(e => `${eventLabel(e.kind)}　${px(e.price)}　${reason(e.why)}`).join("　/　")
           : "前复权日线 · 收盘价简单移动平均"}</span>

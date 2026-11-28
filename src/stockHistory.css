@@ -28,3 +28,15 @@
 .historyFoot div { display: flex; gap: 6px; }
 .historyNote { min-height: 29px; gap: 18px; padding-block: 4px; font-size: 11px; }
 .historyNote a { flex: none; color: var(--muted); }
+.historyFoot select { margin-left: auto; }
+.markerReview { padding: 8px 16px; border-top: 1px solid #55504a; background: #24282a; font-size: 12px; }
+.markerHeading { display: flex; align-items: baseline; gap: 12px; }
+.markerHeading > span, .markerSteps dt { color: var(--muted); }
+.markerReturn { margin-left: auto; }
+.markerReturn b { margin-left: 8px; font-size: 16px; }
+.markerHeading button { margin-left: auto; }
+.markerReturn + button { margin-left: 0; }
+.markerSteps { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; margin: 9px 0; }
+.markerSteps dt { font-size: 11px; }
+.markerSteps dd { margin: 2px 0 0; font-variant-numeric: tabular-nums; }
+.markerReview p { margin: 4px 0; }
