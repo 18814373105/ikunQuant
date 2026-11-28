@@ -10,6 +10,7 @@ import "./tray.css";
 
 function TrayPanel() {
   const [items, setItems] = useState<Monitor[] | null>(null);
+  const [open, setOpen] = useState(false);
   const [error, setError] = useState("");
   const [day, setDay] = useState(() => shanghaiDay.format(new Date()));
   useEffect(() => {
@@ -36,6 +37,7 @@ function TrayPanel() {
     const display = (shown: boolean) => {
       if (!alive || visible === shown) return;
       visible = shown;
+      setOpen(shown);
       ++revision;
       window.clearInterval(interval);
       if (shown) {
@@ -58,7 +60,9 @@ function TrayPanel() {
     };
   }, []);
 
-  const signals = recentSignals(items ?? []).filter((s) => s.event.day === day);
+  const signals = recentSignals(items ?? []);
+  const today = signals.filter((s) => s.event.day === day);
+  const weekday = new Date(day + "T00:00:00Z").getUTCDay();
   const [openError, setOpenError] = useState("");
   function openWorkspace(signalKey: string | null = null) {
     setOpenError("");
@@ -77,19 +81,29 @@ function TrayPanel() {
         : items.length === 0
           ? "监控未启用"
           : pending
-            ? "等待收盘数据"
+            ? (weekday === 0 || weekday === 6 ? "周末休市" : "等待收盘检查")
             : "收盘检查完成";
   const counts = [
     items?.length,
-    signals.filter((s) => s.event.kind === "买点成立").length,
-    signals.filter((s) => s.event.kind === "卖点成立").length,
+    today.filter((s) => s.event.kind === "买点成立").length,
+    today.filter((s) => s.event.kind === "卖点成立").length,
   ];
 
   return (
-    <section className="panel" aria-label="组合监控速览">
-      <header>
-        <span className="glyph" aria-hidden="true" />
-        <h1>爱坤量化</h1>
+    <section className={open ? "panel is-open" : "panel"} aria-label="组合监控速览">
+      <div className="stats">
+        {["监控组合", "今日买点", "今日卖点"].map((name, i) => (
+          <div key={name}>
+            <span>{name}</span>
+            <strong className={i === 1 ? "buy" : i === 2 ? "sell" : ""}>
+              {items ? counts[i] : "—"}
+            </strong>
+          </div>
+        ))}
+      </div>
+      <div className="sectionTitle">
+        <h2>近期信号</h2>
+        <small>近 5 个交易日</small>
         <span
           className={
             "status " +
@@ -104,22 +118,6 @@ function TrayPanel() {
           <i />
           {status}
         </span>
-      </header>
-      <div className="stats">
-        {["监控组合", "今日买点", "今日卖点"].map((name, i) => (
-          <div key={name}>
-            <span>{name}</span>
-            <strong className={i === 1 ? "buy" : i === 2 ? "sell" : ""}>
-              {items ? counts[i] : "—"}
-            </strong>
-          </div>
-        ))}
-      </div>
-      <div className="sectionTitle">
-        <h2>今日信号</h2>
-        <time dateTime={day}>
-          {day.slice(5).replace("-", " 月 ")} 日 · 按组合
-        </time>
       </div>
       <div className="signals" aria-live="polite">
         {signals.length ? (
@@ -140,9 +138,7 @@ function TrayPanel() {
                 ? "正在读取监控…"
                 : !items.length
                   ? "启用组合监控后，可在这里查看信号。"
-                  : pending
-                    ? "尚无今日已确认的买卖点"
-                    : "今日未触发买卖点"}
+                  : "近 5 个交易日暂无已确认信号"}
           </div>
         )}
       </div>

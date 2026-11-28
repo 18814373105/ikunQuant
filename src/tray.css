@@ -1,5 +1,4 @@
 :root {
-  color-scheme: dark;
   font:
     13px -apple-system,
     BlinkMacSystemFont,
@@ -8,42 +7,48 @@
     sans-serif;
   font-variant-numeric: tabular-nums;
   color: #e4e6e5;
-  background: #24282b;
+  background: transparent;
+  overflow: hidden;
 }
 * {
   box-sizing: border-box;
 }
 body,
-h1,
 h2 {
   margin: 0;
 }
 .panel {
+  color-scheme: dark;
   height: 100dvh;
   display: grid;
-  grid-template-rows: 48px 72px 34px minmax(0, 1fr) 35px 42px;
+  grid-template-rows: 72px 34px minmax(0, 1fr) 35px 42px;
   border: 1px solid #5a6063;
+  border-radius: 8px;
+  overflow: hidden;
+  background: #24282b;
+  visibility: hidden;
 }
-header,
+.panel.is-open {
+  visibility: visible;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .panel.is-open {
+    animation: panel-appear 140ms ease-out 50ms backwards;
+  }
+  @keyframes panel-appear {
+    from { opacity: 0; }
+    to { opacity: 1; }
+  }
+}
 .sectionTitle,
 .status,
 footer button {
   display: flex;
   align-items: center;
 }
-header,
 .sectionTitle {
   padding: 0 16px;
   gap: 8px;
-}
-.glyph {
-  width: 23px;
-  height: 23px;
-  background: url("../src-tauri/icons/64x64.png") center / contain no-repeat;
-}
-h1 {
-  font-size: 13px;
-  font-weight: 650;
 }
 .status {
   margin-left: auto;
@@ -82,7 +87,7 @@ h1 {
   border-left: 1px solid #373c3f;
 }
 .stats span,
-.sectionTitle time {
+.sectionTitle small {
   font-size: 11px;
   color: #a1a7a9;
 }
@@ -102,7 +107,6 @@ h2 {
   font-size: 13px;
   font-weight: 600;
 }
-.sectionTitle time,
 footer button span {
   margin-left: auto;
 }

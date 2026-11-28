@@ -7,7 +7,7 @@ use tauri::{
 };
 
 const WIDTH: f64 = 380.;
-const HEIGHT: f64 = 408.;
+const HEIGHT: f64 = 360.;
 
 #[derive(Clone, Copy)]
 struct Bounds {
@@ -168,8 +168,9 @@ pub fn install(app: &tauri::App) -> Result<()> {
         .visible_on_all_workspaces(true)
         .skip_taskbar(true)
         .accept_first_mouse(true)
-        .shadow(true)
-        .background_color(tauri::webview::Color(26, 30, 34, 255))
+        .shadow(false)
+        .transparent(true)
+        .background_color(tauri::webview::Color(0, 0, 0, 0))
         .build()?;
     let handle = app.handle().clone();
     panel.on_window_event(move |event| {
