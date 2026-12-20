@@ -1,5 +1,6 @@
 use crate::{
-    model::{Event, Portfolio},
+    model::{now, Portfolio},
+    signals::StrategySignal,
     store,
 };
 use anyhow::{ensure, Context, Result};
@@ -58,37 +59,102 @@ impl Mailer {
     }
 }
 
-pub fn enqueue(tx: &Transaction<'_>, p: &Portfolio, round: &str, e: &Event) -> Result<()> {
-    let name = p
-        .members
-        .iter()
-        .find(|m| m.code == e.code)
-        .map(|m| m.name.as_str())
-        .unwrap_or("");
-    let subject = format!("{} · {} · {} {} · {}", p.name, e.kind, name, e.code, e.day);
-    let action = if e.kind == "买点成立" {
-        "收盘已确认买点，下一交易日可关注买入。"
+pub fn enqueue(tx: &Transaction<'_>, p: &Portfolio, signal: &StrategySignal) -> Result<()> {
+    let name = |code: &str| {
+        p.members
+            .iter()
+            .find(|m| m.code == code)
+            .map_or("", |m| m.name.as_str())
+    };
+    let (code, kind, subject, body) = if let Some(e) = &signal.event {
+        let subject = format!(
+            "{} · {} · {} {} · {}",
+            p.name,
+            e.kind,
+            name(&e.code),
+            e.code,
+            e.day
+        );
+        let action = if signal.kind == "buy" {
+            "下一交易日关注买入"
+        } else {
+            "下一交易日关注卖出"
+        };
+        let body = format!(
+            "{action}\n组合 {}\n标的 {} {}\n交易日 {}\n信号收盘价 {:.3}\n依据 {}",
+            p.name,
+            name(&e.code),
+            e.code,
+            e.day,
+            e.price,
+            signal.reason
+        );
+        (e.code.as_str(), e.kind.as_str(), subject, body)
     } else {
-        "本次收盘已触发卖出信号。"
+        let plan = signal.plan.as_ref().context("调仓信号缺少计划")?;
+        let label = if signal.kind == "initial" {
+            "首次建仓"
+        } else {
+            "动态调仓"
+        };
+        let subject = format!("{} · {label} · {}", p.name, signal.day);
+        let mut lines = vec![
+            format!("{} · {} · {label}", p.name, signal.day),
+            format!("确认时权益 {:.2} 元", plan.value),
+            signal.reason.clone(),
+        ];
+        for o in &plan.orders {
+            if o.amount == 0. {
+                continue;
+            }
+            let action = if o.amount < 0. { "卖出" } else { "买入" };
+            lines.push(format!(
+                "{} {} · {:.2}% → {:.2}% · 计划{action} {:.2} 元",
+                name(&o.code),
+                o.code,
+                o.before,
+                o.after,
+                o.amount.abs()
+            ));
+        }
+        lines.push("以上为模拟计划，成交以可交易日的开盘价和可用资金为准。".into());
+        ("", signal.kind.as_str(), subject, lines.join("\n"))
     };
-    let reason = match e.why.as_str() {
-        "HARD_STOP" => "触发 5% 硬止损",
-        "ANCHOR" => "阴线收盘跌破卖出锚点",
-        "GIVEBACK" => "盈利回吐",
-        other => other,
-    };
-    let body=format!("{}\n组合：{}\n标的：{} {}\n交易日：{}\n信号收盘价：{:.3}\n依据：{}",action,p.name,name,e.code,e.day,e.price,reason);
     tx.execute(
-        "INSERT INTO mail_outbox(portfolio,round,day,code,kind,subject,body) VALUES(?,?,?,?,?,?,?)",
-        params![p.id, round, e.day, e.code, e.kind, subject, body],
+        "INSERT INTO mail_outbox(portfolio,round,day,code,kind,subject,body,signal_key)
+         VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(signal_key) DO NOTHING",
+        params![
+            p.id,
+            signal.round,
+            signal.day,
+            code,
+            kind,
+            subject,
+            body,
+            signal.key
+        ],
     )?;
     Ok(())
 }
 
+fn pending(c: &rusqlite::Connection) -> Result<Option<(i64, String, String)>> {
+    // Retry only while this is still today's active round. Keep historical rows
+    // (including unsuccessful deliveries) as an audit trail across restarts.
+    Ok(c.query_row(
+        "SELECT m.id,subject,m.body FROM mail_outbox m JOIN monitor_rounds r
+         ON m.portfolio=r.portfolio AND m.round=r.round
+         JOIN strategy_signals s ON s.key=m.signal_key AND json_extract(s.body,'$.status')!='cancelled'
+         WHERE m.sent_at IS NULL AND r.ended IS NULL AND m.day=? AND m.next_try<=unixepoch()
+         ORDER BY m.id LIMIT 1",
+        [now().date_naive().to_string()],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+    )
+    .optional()?)
+}
+
 fn deliver(path: &Path, mailer: &Mailer) -> Result<bool> {
     let c = store::db(path)?;
-    let item=c.query_row("SELECT id,subject,body FROM mail_outbox WHERE sent_at IS NULL AND next_try<=unixepoch() ORDER BY id LIMIT 1",[],
-        |r|Ok((r.get::<_,i64>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?))).optional()?;
+    let item = pending(&c)?;
     let Some((id, subject, body)) = item else {
         return Ok(false);
     };
@@ -126,7 +192,45 @@ pub fn start(path: PathBuf, mailer: Mailer) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{engine, model::*};
+    use crate::{engine, model::*, signals};
+    #[test]
+    fn only_current_active_uncancelled_signals_are_deliverable() -> Result<()> {
+        let path = std::env::temp_dir().join(format!("mail-due-{}.db", std::process::id()));
+        store::init(&path)?;
+        let mut c = store::db(&path)?;
+        let original = store::get(&c, 1)?;
+        let (p, _) = store::save(&mut c, original, true)?;
+        let round = p.started.as_deref().unwrap();
+        let today = now().date_naive();
+        let events = [today - chrono::Days::new(1), today].map(|day| Event {
+            day: day.to_string(),
+            code: p.members[0].code.clone(),
+            kind: "买点成立".into(),
+            price: 3.0,
+            qty: 0,
+            why: "确认买点".into(),
+        });
+        let rows = signals::build(&p, round, &events, &[], &[]);
+        let tx = c.transaction()?;
+        for row in &rows {
+            enqueue(&tx, &p, row)?;
+            enqueue(&tx, &p, row)?;
+        }
+        signals::persist(&tx, &p, rows, None)?;
+        tx.commit()?;
+        assert_eq!(
+            c.query_row("SELECT count(*) FROM mail_outbox", [], |r| r
+                .get::<_, u32>(0))?,
+            2
+        );
+        let (_, subject, _) = pending(&c)?.unwrap();
+        assert!(subject.contains(&today.to_string()));
+        signals::cancel(&c, p.id, round)?;
+        assert!(pending(&c)?.is_none());
+        drop(c);
+        std::fs::remove_file(path)?;
+        Ok(())
+    }
     #[test]
     #[ignore = "requires the local Mailpit test inbox on port 11025"]
     fn replay_to_local_inbox() {
@@ -137,8 +241,11 @@ mod tests {
         let mut p = store::get(&c, 1).unwrap();
         p.name = "本地联调测试组合".into();
         p.members.truncate(2);
-        p.filters = [false; 3];
-        let mut p = store::save(&mut c, p, true).unwrap();
+        let Strategy::Reversal { filters, .. } = &mut p.strategy else {
+            unreachable!()
+        };
+        *filters = [false; 2];
+        let mut p = store::save(&mut c, p, true).unwrap().0;
         for m in &mut p.members {
             m.joined = "2000-01-01".into();
         }
@@ -170,14 +277,28 @@ mod tests {
             (p.members[0].code.clone(), sell.clone()),
             (p.members[1].code.clone(), buy),
         ]);
-        let r = engine::replay(p, data, &sell, &dates[0], true).unwrap();
-        let signals = store::commit(&mut c, &r).unwrap();
+        let ResearchDraft::Reversal(draft) = ResearchDraft::from(&p) else {
+            unreachable!()
+        };
+        let replay = engine::replay(
+            &draft,
+            data,
+            &sell,
+            &dates[0],
+            Some(&p.members),
+            &Default::default(),
+        )
+        .unwrap();
+        let r = Report {
+            portfolio: p,
+            replay,
+        };
+        let signals = store::commit_monitor(&mut c, &r).unwrap();
         assert_eq!(signals.len(), 2);
         assert!(
-            signals.iter().any(|e| e.kind == "买点成立")
-                && signals.iter().any(|e| e.kind == "卖点成立")
+            signals.iter().any(|e| e.kind == "buy") && signals.iter().any(|e| e.kind == "sell")
         );
-        assert!(store::commit(&mut c, &r).unwrap().is_empty());
+        assert!(store::commit_monitor(&mut c, &r).unwrap().is_empty());
         let mailer = Mailer::new(Settings {
             host: "127.0.0.1".into(),
             port: 11025,

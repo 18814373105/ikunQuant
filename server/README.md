@@ -1,6 +1,6 @@
 # 本地共享服务
 
-Mac 和 Windows 桌面应用读取同一个 Rust 服务。服务进程持有 SQLite 主库，负责行情、回测、收盘检查和邮件投递。退出客户端后服务继续工作。本地调试时，请保持承载服务的电脑开机并联网。
+Mac 和 Windows 桌面应用读取同一个 Rust 服务。日线反转和动态平衡都支持独立实验和正式组合模拟运行。服务进程持有 SQLite 主库，负责行情、回测、轮次、收盘检查和邮件投递。退出客户端后服务继续工作。本地调试时，请保持承载服务的电脑开机并联网。
 
 ## 当前本地环境
 
@@ -12,7 +12,7 @@ Mac 和 Windows 桌面应用读取同一个 Rust 服务。服务进程持有 SQL
 
 ## 本地启动
 
-在项目根目录执行。Mailpit、服务端和桌面端各自保持运行。当前工作区已经启动这三个进程。
+在项目根目录执行。Mailpit、服务端和桌面端各自保持运行。
 
 ```sh
 appdata="$HOME/Library/Application Support/local.portfolio.researchdesk"
@@ -27,13 +27,74 @@ cargo run --locked --manifest-path server/Cargo.toml -- "$HOME/Library/Applicati
 pnpm tauri dev
 ```
 
-Mailpit 命令可使用已安装的可执行文件。在本次调试工作区，Mailpit 位于项目根目录相对路径 `../../work/local-mail/mailpit/1.34.0/bin/mailpit`。服务器使用 SQLite 文件锁，同一个主库只允许启动一个服务进程。
+Mailpit 命令可使用已安装的可执行文件。在本次调试工作区，Mailpit 位于项目根目录相对路径 `../../work/local-mail/mailpit/1.34.0/bin/mailpit`。服务通过数据库旁的 `.server-lock` 文件限制同一个主库只启动一个服务进程。
 
-## 数据和通知
+## 数据库升级
 
-北京时间工作日 15:10 起，服务每分钟检查启用状态。指数确认当天已经收盘、组合成分日线到齐后，才提交监控结果。同一天已成功检查的组合在本次运行中跳过；启用新组合或修改其版本会触发重新检查。回测使用请求里的实验参数，监控读取数据库里的正式参数。
+升级前备份主库并同步更新 Mac、Windows 客户端与服务端。运行中的主库可用 `sqlite3 /path/to/portfolio.sqlite3 ".backup '/path/to/backup.sqlite3'"` 取得一致快照。切换服务时先停止旧端写入。启动新版服务会自动迁移到 SQLite `user_version=7`，迁移事务失败会回滚。降级时恢复旧库备份。
 
-仅当日新确认的买点、卖点进入邮件队列。信号、邮件队列、买卖日志在同一个 SQLite 事务中落盘。旧信号和回测信号不会因迁移或重启而补发。买点邮件注明下一交易日可关注买入。SMTP 投递失败后保留记录，五分钟后再试。SMTP 已接收与本地标记成功之间若意外停机，恢复时可能重投同一 Message-ID。
+- v7 新增标的池 `stock_pools`、批次 `stock_batches`、逐只进度和摘要 `stock_items`、完整报告 `stock_results`。从 v6 升级不改写实验、正式组合或监控记录。删除池仍可查看和重试历史批次。
+- v6 新增 `monitor_rounds`、`strategy_signals` 和唯一邮件键 `mail_outbox.signal_key`。按原组合与启动时间整理运行记录，从监控快照及日志还原信号，保留已有成交和已发送记录。迁移不产生新提醒。
+- 已停止的旧轮次若无结束时间，`ended` 为 `"unknown"`。缺少配置快照时 `snapshot_missing=true`。活动反转轮次中早于新生效时间的待成交信号标为取消。已有这类成交时，服务会记录警告，下一次重算持仓可能变化。
+- v4 先补充 `experiment_index.strategy`，既有实验归为 `reversal`。v3 先为独立实验建立索引及对比数据，保留实验 ID 和原始报告。早于 v3 的库会先移除绑定正式组合的旧研究快照，保留组合、监控快照、买卖日志、检查记录、邮件队列和行情缓存。
+
+## API
+
+向 `POST /api` 发送 JSON，请求头使用 `Authorization: Bearer <token>`。例如 `{"method":"rounds","args":{"id":1}}`。无参数时传空对象 `{}`。
+
+### 标的池与单只研究
+
+| 方法 | 参数与行为 |
+| --- | --- |
+| `stock_pools` | 按创建顺序返回已保存的池。客户端将各池按代码去重生成「全部标的」，同一代码取首个池的名称 |
+| `save_stock_pool` | 传 `{pool}`，含 `id`、`revision`、`name`、`members`。新建时前两项为 0。池名唯一，成员含 `code` 和 `name`，池内代码不可重复。返回保存后的池及新版本号 |
+| `delete_stock_pool` | 传 `{id,revision}`。编辑和删除均拒绝过期版本 |
+| `run_stock_batch` | 传 `{pool_id,draft}`。仅接受日线反转草稿，名称为池名，成员可选子集。全部标的用 `pool_id=0` 和名称「全部标的」。准备好日历及启用的 G6 数据后返回批次摘要，准备失败时不建批次 |
+| `stock_batches`、`stock_batch` | 前者按编号倒序返回批次摘要。后者传 `{id}`，另含逐只 `items`，每项含 `code`、`name`、`summary` 与 `error`，不读取完整报告 |
+| `retry_stock` | 传 `{id,code}`。仅失败项可重新排队，沿用原批次的参数、区间、指数和 G6 数据 |
+| `stock_result` | 传 `{id,code}`，返回成功项的 `report` 和与权益日期对齐的持有基准 `hold` |
+
+所有客户端的批次共用 4 个单只计算线程。服务重启后继续尚无摘要和错误的任务。批次的 `completed` 包含 `failed`，重试时两者均减一。逐只独立使用全部初始资金，批次不写入组合实验、监控信号或提醒。
+
+单只摘要的 `total`、`annual`、`drawdown`、`win_rate`、`hold_return` 均为比例，回撤取正值。单日年化和无平仓时的胜率为 `null`。`trade_count` 含预热期带入的交易，`closed` 为已平仓笔数，`fill_count` 只统计区间内实际买卖次数。`trend` 最多保留 36 个累计收益率采样点，`warning_count` 为行情提示条数。
+
+### 研究实验
+
+`run_experiment` 接收独立的 `draft`，共有实验名称、成分代码与名称、初始资金和回测年数。日线反转额外传 `cap`、`filters`、`giveback`。动态平衡额外传 `mode`（`full` 或 `half`）和按六位代码索引的 `allocations`。每项包含 `target`（目标仓位百分数）和 `threshold`（允许偏离百分点），例如 `{"target":10,"threshold":5}`。目标仓位须为正。桌面端将空偏离提交为 `threshold: 0`，该成分仅参与首次建仓并持续计入总权益，后续不触发调仓，也不产生跟随委托。两组参数不能混用。每次成功都追加一份独立实验，可同名。返回值与 `experiment {id}` 一致，包括 `id`、`name`、`favorite`、`version` 和 `report`。展示名与报告中运行时的名称分开保存。版本 1 是旧实验，版本 2 的 `report.basis` 包含固定预热起点、计划起点和上证收盘快照。新实验统一按估值日倒推年数并额外预热 150 个自然日，保留原买卖及期初持仓规则。
+
+- `experiments` 使用 `offset` 和 `limit` 读取分页摘要，每页 1–100 条。可传 `query`（名称、标的或 `#编号`）、`favorite`、`years`、`strategy`（`balance` 或 `reversal`）、`sort`（`id`、`return` 或 `drawdown`）和 `descending`，默认按编号倒序。
+- `update_experiment` 接收 `id` 和要改的 `name` 或 `favorite`，只更改检索表并返回最新摘要。使用 `delete_experiment {id}` 永久删除指定实验。
+- `compare_experiments {ids}` 按请求顺序返回 2–5 份不同实验的摘要、成分、日期与权益、平仓与获利笔数和行情提示。缺少任意一份会返回该实验编号。对比不读取全量 K 线或重跑策略。
+
+动态平衡的报告在 `balance` 中保留按交易日对齐的收盘权重 `weights`、买入并持有权益 `hold` 和含逐笔执行记录的 `plans`。首建计划与再平衡计划分开。摘要里的 `plan_count` 不含首建，`trade_count` 为含首建的实际成交笔数，`hold_value` 为持有对照的期末权益。动态平衡的对比条目中 `closed` 和 `wins` 返回 `null`。
+
+实验不会启动监控或发出提醒。创建正式组合只复制配置。删除实验不影响已创建的组合，删除组合也保留实验。
+
+### 正式组合、轮次和信号
+
+正式组合沿用上述两种互斥的策略参数。公共字段为 `id`、`revision`、`name`、`capital`、`years`、`members`、`started`、`ended`，每个成分含 `code`、`name`、`joined`。新建时 ID 和版本设为 0，加入日期传空串，起止时间传 `null`。服务端分配身份、版本和时间。正式模拟从本轮实际生效日计算。
+
+| 方法 | 参数与行为 |
+| --- | --- |
+| `portfolios`、`overview` | 分别返回全部组合、运行中组合的最新估值及近 5 个交易日信号 |
+| `save_portfolio` | 传 `{portfolio,track}`。`track=true` 启动，`track=false` 保存未运行配置或停止当前轮次。运行中只接受原配置，停止后才可编辑。并发写入校验 `revision` |
+| `delete_portfolio` | 传 `{id,revision}`。仅可删除未运行的组合，同时删除轮次、信号、日志、快照和邮件记录 |
+| `rounds` | 传 `{id}`。按启动时间倒序返回轮次、配置快照、停止时间、估值日及检查错误。使用原始启动时间字符串作为 `round` |
+| `last_run`、`ledger` | 均须传 `{id,round}`，分别返回指定轮次的最后成功快照和事件日志。无快照时 `last_run` 返回 `null` |
+| `signals` | 可传 `{key}` 查单条、`{id,round}` 查指定轮次或 `{}` 查全部，均返回数组。传 `round` 时必须传 `id` |
+| `set_signal_read`、`mark_signals_read` | 分别传 `{key,read}` 设置单条已读状态、传 `{keys}` 批量标为已读，结果跨客户端共享 |
+
+信号种类为 `buy`、`sell`、`initial`、`rebalance`。反转信号携带 `event`，首建与调仓携带 `plan`，实际成交在 `fills` 中。停止时，未完成信号的 `status` 变为 `cancelled`，已成交明细保留。计划原文中仍为 `pending` 的子单按父信号显示为已取消。
+
+## 收盘检查与提醒
+
+每次启动从空仓和初始资金开始，立即同步最近的已确认收盘。按北京时间，动态平衡在 09:30 前启动可参与当天首建，等待所有成分共同可交易的开盘。日线反转在 15:00 前启动可确认当天收盘信号。恰好到达或超过对应时刻时顺延至下一个符合条件的交易日。启动前的收盘只用于显示现金等待状态和预热，不补成交。首次同步失败仍保留已启动的轮次，错误可从 `overview` 或 `rounds` 查看。
+
+周一至周五 15:10 起每分钟检查，待上证指数确认当日收盘后处理活动轮次。若缺少成分最新日线，或刷新丢失本轮所需的已有交易日期，保留上次成功快照和估值日，记录错误后重试。同一服务进程会跳过当日已成功检查的同版本组合。
+
+信号、成交日志、估值快照和邮件队列在同一事务中写入。仅当日新信号入队，单份调仓计划共用一个信号键，一卖四买只入队一次。重复同步、重启及历史补算不重复入队。投递失败后每 5 分钟重试，仅投递当日仍在运行且未取消的信号。若 SMTP 已接收邮件但服务在标记成功前停机，恢复时可能重投同一 Message-ID。
+
+## 服务配置
 
 服务配置接受以下字段。相对数据库路径按配置文件所在目录解析，`token` 使用独立随机值（可用 `openssl rand -hex 32` 生成）。局域网明文 HTTP 用于本地调试。部署到轻量服务器时，用 HTTPS 反向代理转发到回环地址，令牌保存在服务机与受信任客户端。
 
@@ -52,8 +113,6 @@ Mailpit 命令可使用已安装的可执行文件。在本次调试工作区，
 ```
 
 需要真实发送时，在服务的私密配置中填写供应商的 SMTP 主机、端口、发信地址、收信地址、`username` 和 `password`，保存后重启服务。远程 SMTP 通过 TLS 连接，587 使用 STARTTLS。服务端私密配置不分发给桌面客户端。
-
-迁移或备份运行中的主库使用 SQLite 的在线备份，例如 `sqlite3 /path/to/portfolio.sqlite3 ".backup '/path/to/backup.sqlite3'"`。迁移时先结束旧端写入，再取一致快照并校验。部署到云端后，把定期生成的备份另存到服务器以外。
 
 ## 验证
 

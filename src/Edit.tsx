@@ -1,219 +1,330 @@
-import { useState } from "react";
+import { useState, type FormEvent } from "react";
+import { Info, Play } from "lucide-react";
+import { Alert, AlertDescription } from "@/components/ui/alert";
+import { Button } from "@/components/ui/button";
+import { DialogFooter } from "@/components/ui/dialog";
+import {
+  Field,
+  FieldError,
+  FieldLabel,
+  FieldGroup,
+  FieldDescription,
+} from "@/components/ui/field";
+import { Input } from "@/components/ui/input";
+import { Spinner } from "@/components/ui/spinner";
+import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { Modal } from "./Modal";
+import { RequestError } from "./RequestError";
+import { BalanceFields } from "./BalanceFields";
+import { PortfolioSettings, StartDialog } from "./PortfolioSettings";
+import { allocationsFor, allocationTotals } from "./allocation";
+import {
+  AmountField,
+  MemberFields,
+  StrategyFields,
+  validAmount,
+} from "./StrategyFields";
 import { invoke } from "./api";
-import { filterNames, type Member, type Portfolio } from "./types";
-export const blank = (): Portfolio => ({
+import {
+  strategyOf,
+  money,
+  type Member,
+  type Portfolio,
+  type ReversalPortfolio,
+} from "./types";
+
+export const blank = (): ReversalPortfolio => ({
   id: 0,
   revision: 0,
   name: "",
   members: [],
   capital: 200000,
   cap: 50000,
-  filters: [true, true, true],
+  filters: [true, true],
   giveback: 0,
   years: 1,
   started: null,
+  ended: null,
 });
+
 export function Edit({
   initial,
   strategyOnly,
+  sourceCapital,
   universe,
   close,
   done,
 }: {
   initial: Portfolio;
   strategyOnly: boolean;
+  sourceCapital?: number;
   universe: Member[];
   close: () => void;
-  done: (p: Portfolio) => void;
+  done: (p: Portfolio, track: boolean) => void;
 }) {
-  const [p, S] = useState<Portfolio>(structuredClone(initial)),
-    [query, Q] = useState(""),
-    [message, M] = useState(""),
-    [busy, B] = useState(false);
-  const patch = (updates: Partial<Portfolio>) =>
-    S((old) => ({ ...old, ...updates }));
-  const all = [
-    ...new Map([...universe, ...p.members].map((m) => [m.code, m])).values(),
-  ]
-    .filter((m) => (m.code + m.name).includes(query.trim()))
-    .sort((a, b) => a.code.localeCompare(b.code));
-  const selected = new Set(p.members.map((m) => m.code));
-  async function resolve() {
-    B(true);
-    M("");
-    try {
-      const m = await invoke<Member>("resolve", { code: query.trim() });
-      if (!selected.has(m.code)) patch({ members: [...p.members, m] });
-    } catch (e) {
-      M(String(e));
-    } finally {
-      B(false);
+  const [p, setPortfolio] = useState(initial);
+  const [error, setError] = useState("");
+  const [pending, setPending] = useState<"resolve" | "save" | null>(null);
+  const [submitted, setSubmitted] = useState(false);
+  const [confirming, setConfirming] = useState(false);
+  const busy = pending !== null;
+  const monitored = !!p.started;
+  const fromExperiment = sourceCapital !== undefined;
+  const balance = "allocations" in p;
+  const requiredMembers = balance ? 2 : 1;
+  const nameInvalid = submitted && !p.name.trim();
+  const membersInvalid = submitted && p.members.length < requiredMembers;
+  const capitalChanged =
+    sourceCapital !== undefined && sourceCapital !== p.capital;
+  const validConfiguration =
+    validAmount(p.capital) &&
+    (balance ? allocationTotals(p.allocations).valid : validAmount(p.cap));
+
+  function update(next: Portfolio) {
+    setPortfolio(next);
+    setError("");
+  }
+  function switchStrategy(value: string) {
+    if (!value || value === strategyOf(p)) return;
+    if ("allocations" in p) {
+      const { allocations, mode, ...common } = p;
+      update({ ...blank(), ...common });
+    } else {
+      const { cap, filters, giveback, ...common } = p;
+      update({
+        ...common,
+        allocations: allocationsFor(p.members, {}),
+        mode: "full",
+      });
     }
   }
-  async function save() {
-    B(true);
-    M("");
+  function validate() {
+    if (busy || monitored) return false;
+    setSubmitted(true);
+    return (
+      !!p.name.trim() &&
+      p.members.length >= requiredMembers &&
+      validConfiguration
+    );
+  }
+  async function save(track: boolean) {
+    if (!validate()) return;
+    setError("");
+    setPending("save");
     try {
       const saved = await invoke<Portfolio>("save_portfolio", {
-        portfolio: p,
-        track: !!p.started,
+        portfolio: { ...p, name: p.name.trim() },
+        track,
       });
-      done(saved);
+      done(saved, track);
     } catch (e) {
-      M(String(e));
+      setError(String(e));
     } finally {
-      B(false);
+      setPending(null);
     }
   }
+  function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    void save(false);
+  }
+
   return (
     <Modal
-      title={strategyOnly ? "策略设置" : "组合编辑"}
+      title={
+        monitored
+          ? "组合配置 · " + p.name
+          : strategyOnly
+            ? "策略配置 · " + p.name
+            : p.id
+              ? "编辑组合"
+              : fromExperiment
+                ? "从实验创建组合"
+                : "新建组合"
+      }
+      description={
+        monitored
+          ? "模拟运行中，停止后可编辑。"
+          : p.ended
+            ? "下轮运行生效"
+            : undefined
+      }
       close={close}
       busy={busy}
     >
-      <form
-        onSubmit={(e) => {
-          e.preventDefault();
-          void save();
-        }}
-      >
-        <div className="spread">
-          <h2>
-            {strategyOnly
-              ? "策略设置 · " + p.name
-              : p.id
-                ? "编辑组合"
-                : "新建组合"}
-          </h2>
-          <button type="button" onClick={close} disabled={busy}>
-            关闭
-          </button>
-        </div>
-        {!strategyOnly && (
-          <label>
-            组合名称
-            <input
-              autoFocus
-              required
-              maxLength={40}
-              value={p.name}
-              onChange={(e) => patch({ name: e.target.value })}
-            />
-          </label>
-        )}
-        {strategyOnly && (
-          <>
-            <div className="cols">
-              <label>
-                组合资金 / 元
-                <input
-                  type="number"
-                  min="1"
-                  step=".01"
-                  required
-                  value={p.capital || ""}
-                  onChange={(e) => patch({ capital: +e.target.value })}
-                />
-              </label>
-              <label>
-                单只目标上限 / 元
-                <input
-                  type="number"
-                  min="1"
-                  step=".01"
-                  required
-                  value={p.cap || ""}
-                  onChange={(e) => patch({ cap: +e.target.value })}
-                />
-              </label>
-            </div>
-            <div className="actions">
-              {filterNames.map((name, i) => (
-                <label key={name}>
-                  <input
-                    type="checkbox"
-                    checked={p.filters[i]}
-                    onChange={() =>
-                      patch({
-                        filters: p.filters.map((f, j) => (j === i ? !f : f)),
-                      })
-                    }
-                  />
-                  {name}
-                </label>
-              ))}
-              <label>
-                回吐保护{" "}
-                <select
-                  value={p.giveback}
-                  onChange={(e) => patch({ giveback: +e.target.value })}
-                >
-                  {[0, 2, 3, 5].map((n) => (
-                    <option key={n} value={n}>
-                      {n ? n + "%" : "关闭"}
-                    </option>
-                  ))}
-                </select>
-              </label>
-            </div>
-          </>
-        )}
-        {!strategyOnly && (
-          <>
-            <label>
-              成分标的 · 已选 {p.members.length} 只
-              <input
-                type="search"
-                value={query}
-                onChange={(e) => Q(e.target.value)}
-                placeholder="按名称或六位代码搜索"
+      <form className="flex flex-col gap-5" noValidate onSubmit={submit}>
+        <FieldGroup className="gap-5">
+          {!monitored && !strategyOnly && (
+            <Field data-disabled={busy} data-invalid={nameInvalid}>
+              <FieldLabel htmlFor="portfolio-name">组合名称</FieldLabel>
+              <Input
+                id="portfolio-name"
+                required
+                disabled={busy}
+                maxLength={40}
+                value={p.name}
+                aria-invalid={nameInvalid}
+                aria-describedby={
+                  nameInvalid ? "portfolio-name-error" : undefined
+                }
+                onChange={(e) => update({ ...p, name: e.target.value })}
               />
-            </label>
-            <div className="choices">
-              {all.map((m) => (
-                <label key={m.code}>
-                  <input
-                    type="checkbox"
-                    checked={selected.has(m.code)}
-                    onChange={() =>
-                      patch({
-                        members: selected.has(m.code)
-                          ? p.members.filter((x) => x.code !== m.code)
-                          : [...p.members, m],
-                      })
+              {nameInvalid && (
+                <FieldError id="portfolio-name-error">
+                  请填写组合名称。
+                </FieldError>
+              )}
+            </Field>
+          )}
+          {monitored || fromExperiment ? (
+            <>
+              {fromExperiment && (
+                <AmountField
+                  label="初始资金"
+                  disabled={busy}
+                  value={p.capital}
+                  change={(capital) => update({ ...p, capital })}
+                />
+              )}
+              {capitalChanged && (
+                <Alert variant="warning">
+                  <Info />
+                  <AlertDescription>
+                    原实验资金 {money(sourceCapital)} 元，新金额尚未回测。
+                  </AlertDescription>
+                </Alert>
+              )}
+              <PortfolioSettings portfolio={p} showCapital={!fromExperiment} />
+            </>
+          ) : (
+            <>
+              <Field orientation="horizontal" data-disabled={busy}>
+                <FieldLabel id="portfolio-strategy">投资策略</FieldLabel>
+                <ToggleGroup
+                  type="single"
+                  variant="outline"
+                  aria-labelledby="portfolio-strategy"
+                  value={strategyOf(p)}
+                  disabled={busy}
+                  onValueChange={switchStrategy}
+                >
+                  <ToggleGroupItem value="reversal">日线反转</ToggleGroupItem>
+                  <ToggleGroupItem value="balance">动态平衡</ToggleGroupItem>
+                </ToggleGroup>
+              </Field>
+              {!strategyOnly && (
+                <MemberFields
+                  universe={universe}
+                  members={p.members}
+                  change={(selection) => {
+                    const members = selection.map(
+                      (m) =>
+                        p.members.find((old) => old.code === m.code) ?? {
+                          ...m,
+                          joined: "",
+                        },
+                    );
+                    update(
+                      "allocations" in p
+                        ? {
+                            ...p,
+                            members,
+                            allocations: allocationsFor(members, p.allocations),
+                          }
+                        : { ...p, members },
+                    );
+                  }}
+                  pending={pending}
+                  setResolving={(resolving) =>
+                    setPending(resolving ? "resolve" : null)
+                  }
+                  invalid={membersInvalid && !p.members.length}
+                />
+              )}
+              {balance ? (
+                <>
+                  <AmountField
+                    label="初始资金"
+                    value={p.capital}
+                    disabled={busy}
+                    change={(capital) => update({ ...p, capital })}
+                  />
+                  <BalanceFields
+                    draft={p}
+                    disabled={busy}
+                    configure={({ mode, allocations }) =>
+                      update({ ...p, mode, allocations })
                     }
                   />
-                  {m.name} <small>{m.code}</small>
-                </label>
-              ))}
-              {!all.length && (
-                <p>
-                  没有匹配的本地标的。
-                  {/^\d{6}$/.test(query.trim()) && (
-                    <button type="button" disabled={busy} onClick={resolve}>
-                      联网解析并添加
-                    </button>
+                  {p.members.length < 2 && (
+                    <FieldDescription>
+                      动态平衡至少需要两只标的。
+                      {strategyOnly && "请在「编辑组合」中添加。"}
+                    </FieldDescription>
                   )}
-                </p>
+                </>
+              ) : (
+                <StrategyFields
+                  portfolio={p}
+                  patch={(values) => update({ ...p, ...values })}
+                  disabled={busy}
+                />
               )}
-            </div>
-          </>
-        )}
-        {message && (
-          <p role="alert" className="note">
-            {message}
-          </p>
-        )}
-        <div className="actions end">
-          <button type="button" disabled={busy} onClick={close}>
-            取消
-          </button>
-          <button className="primary" disabled={busy}>
-            {busy ? "处理中…" : "保存组合"}
-          </button>
-        </div>
+            </>
+          )}
+          {error && !confirming && (
+            <RequestError title="未能保存组合" error={error} />
+          )}
+        </FieldGroup>
+        <DialogFooter>
+          <Button
+            variant="outline"
+            type="button"
+            disabled={busy}
+            onClick={close}
+          >
+            {monitored ? "关闭" : "取消"}
+          </Button>
+          {!monitored && (
+            <Button
+              type="submit"
+              variant="outline"
+              disabled={busy || !validConfiguration}
+            >
+              {pending === "save" && <Spinner data-icon="inline-start" />}
+              {pending === "save"
+                ? "正在保存…"
+                : fromExperiment
+                  ? "创建组合"
+                  : "保存组合"}
+            </Button>
+          )}
+          {!monitored && (
+            <Button
+              type="button"
+              disabled={busy || !validConfiguration}
+              onClick={() => {
+                if (validate()) setConfirming(true);
+              }}
+            >
+              <Play data-icon="inline-start" />
+              保存并启动
+            </Button>
+          )}
+        </DialogFooter>
       </form>
+      {confirming && (
+        <StartDialog
+          portfolio={p}
+          sourceCapital={sourceCapital}
+          pending={busy}
+          error={error}
+          onCancel={() => {
+            setConfirming(false);
+            setError("");
+          }}
+          onConfirm={() => void save(true)}
+        />
+      )}
     </Modal>
   );
 }

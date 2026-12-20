@@ -10,22 +10,45 @@ struct State {
     position: Option<usize>,
     last_bearish_low: Option<f64>,
 }
-fn lots(budget: f64, cash: f64, price: f64) -> u64 {
-    let target = (budget / price / 100.).floor().max(1.);
-    (target.min((cash / price / 100.).floor()) as u64) * 100
+const LOT: u64 = 100;
+
+pub(crate) fn round_lot(amount: f64, price: f64) -> u64 {
+    let lots = (amount / price / LOT as f64).floor() as u64;
+    lots.min(u64::MAX / LOT) * LOT
 }
-fn filter_failures(bars: &[Bar], i: usize, g6: bool) -> [bool; 3] {
-    let mut fail = [false, false, !g6];
+
+fn lots(budget: f64, cash: f64, price: f64) -> u64 {
+    // The reversal strategy can exceed its target to buy one lot, but never its cash.
+    round_lot(budget, price)
+        .max(LOT)
+        .min(round_lot(cash, price))
+}
+
+pub(crate) fn mark_to_market<'a>(
+    date: &str,
+    cash: f64,
+    positions: impl Iterator<Item = (&'a str, u64, f64)>,
+) -> Point {
+    let mut value = cash;
+    let mut held = Vec::new();
+    for (code, qty, mark) in positions {
+        if qty > 0 {
+            value += mark * qty as f64;
+            held.push(code.to_string());
+        }
+    }
+    Point {
+        date: date.into(),
+        value,
+        cash,
+        held,
+    }
+}
+fn filter_failures(bars: &[Bar], i: usize, g6: bool) -> [bool; 2] {
+    let mut fail = [false, !g6];
     if i >= 20 {
-        let past = &bars[i - 20..=i];
-        let returns: Vec<_> = past
-            .windows(2)
-            .map(|w| w[1].close / w[0].close - 1.)
-            .collect();
-        let mean = returns.iter().sum::<f64>() / 20.;
-        fail[0] = (returns.iter().map(|r| (r - mean).powi(2)).sum::<f64>() / 20.).sqrt() >= 0.035;
-        let avg = past[..20].iter().map(|b| b.volume).sum::<f64>() / 20.;
-        fail[1] = avg <= 0. || bars[i].volume / avg < 1.2;
+        let avg = bars[i - 20..i].iter().map(|b| b.volume).sum::<f64>() / 20.;
+        fail[0] = avg <= 0. || bars[i].volume / avg < 1.2;
     }
     fail
 }
@@ -45,7 +68,7 @@ fn qualifies_as_rising_anchor(b: &Bar) -> bool {
     }
     let body = b.close - b.open;
     let shadows = (b.high - b.close) + (b.open - b.low);
-    // Decimal quote subtraction can round either way at the inclusive 2x cutoff.
+    // Decimal quote subtraction can round either way at the two-body cutoff.
     shadows + 4. * f64::EPSILON * b.high < 2. * body
 }
 
@@ -71,27 +94,25 @@ fn check_exit(t: &mut Trade, b: &Bar, give: u32) -> Option<&'static str> {
     }
 }
 pub fn replay(
-    p: Portfolio,
+    p: &ExperimentDraft,
     bars: History,
     index: &[Bar],
     begin: &str,
-    monitor: bool,
-) -> Result<Report> {
+    monitoring_members: Option<&[Member]>,
+    signals: &crate::tdx::Signals,
+) -> Result<Replay> {
+    let monitor = monitoring_members.is_some();
     let mut calendar: BTreeSet<&str> = index.iter().map(|b| b.date.as_str()).collect();
     for v in bars.values() {
         calendar.extend(v.iter().map(|b| b.date.as_str()))
     }
-    let index_up: BTreeMap<_, _> = index
-        .windows(2)
-        .map(|w| (w[1].date.as_str(), w[1].close > w[0].close))
-        .collect();
     let mut states: BTreeMap<&str, State> = bars
         .keys()
         .map(|k| (k.as_str(), State::default()))
         .collect();
-    let members: BTreeMap<_, _> = p
-        .members
-        .iter()
+    let members: BTreeMap<_, _> = monitoring_members
+        .into_iter()
+        .flatten()
         .map(|m| (m.code.as_str(), m.joined.as_str()))
         .collect();
     let mut cash = p.capital;
@@ -111,27 +132,39 @@ pub fn replay(
             opened_window = true;
         }
         let mut today = BTreeMap::new();
-        let (mut up, mut comparable) = (0, 0);
         for (code, series) in &bars {
             if let Ok(i) = series.binary_search_by(|b| b.date.as_str().cmp(date)) {
-                if i > 0 {
-                    comparable += 1;
-                    if series[i].close > series[i - 1].close {
-                        up += 1
-                    }
+                if series[i].volume > 0. {
+                    today.insert(code.as_str(), i);
                 }
-                today.insert(code.as_str(), i);
             }
         }
-        let g6 = index_up.get(date) == Some(&true) && up * 2 > comparable;
-        for (&code, s) in states.iter_mut() {
+        let g6 = (monitor && !live)
+            || !p.filters[1]
+            || *signals
+                .get(date)
+                .ok_or_else(|| anyhow::anyhow!("通达信缺少 {date} 的上证指数涨跌家数"))?;
+        // Execute confirmed exits first so their opening proceeds are available to entries.
+        for (&code, &i) in &today {
+            let s = states.get_mut(code).unwrap();
+            let Some(j) = s.position else { continue };
+            let t = &mut trades[j];
+            if t.exit_signal.is_none() {
+                continue;
+            }
+            let b = &bars[code][i];
+            t.sold = Some(date.into());
+            t.exit = b.open;
+            t.mark = b.open;
+            cash += b.open * t.qty as f64;
+            events.push(event(code, b, "模拟卖出", b.open, t.qty, &t.reason));
+            s.position = None;
+        }
+        for (&code, &i) in &today {
+            let s = states.get_mut(code).unwrap();
             let Some((anchor, signal)) = s.pending.take() else {
                 continue;
             };
-            let Some(&i) = today.get(code) else { continue };
-            if !live && monitor {
-                continue;
-            }
             let b = &bars[code][i];
             let qty = lots(p.cap, cash, b.open);
             if qty == 0 {
@@ -148,6 +181,7 @@ pub fn replay(
                 available: cash,
                 exit_anchor: signal.clone(),
                 exit_day_entry_anchor_high: None,
+                exit_signal: None,
                 sold: None,
                 exit: 0.,
                 reason: String::new(),
@@ -170,9 +204,6 @@ pub fn replay(
         for (&code, &i) in &today {
             let b = &bars[code][i];
             let s = states.get_mut(code).unwrap();
-            if monitor && date < members[code] {
-                continue;
-            }
             let previous_bearish_low = s.last_bearish_low;
             if b.close < b.open {
                 s.last_bearish_low = Some(b.low);
@@ -183,17 +214,12 @@ pub fn replay(
                 let Some(reason) = check_exit(t, b, p.giveback) else {
                     continue;
                 };
-                t.sold = Some(date.into());
-                t.exit = b.close;
+                t.exit_signal = Some(b.clone());
                 t.reason = reason.into();
-                cash += b.close * t.qty as f64;
-                for kind in ["卖点成立", "模拟卖出"] {
-                    events.push(event(code, b, kind, b.close, t.qty, reason))
-                }
-                s.position = None;
+                events.push(event(code, b, "卖点成立", b.close, t.qty, reason));
                 s.prev_low = previous_bearish_low;
                 s.anchor = None;
-                // The exit close may also establish the first anchor of the next trade.
+                // The sell signal close may also establish the first anchor of the next trade.
             }
             let Some(anchor) = &s.anchor else {
                 if b.close < b.open {
@@ -212,29 +238,22 @@ pub fn replay(
             } else if b.close > b.open && b.close > anchor.high {
                 let a = s.anchor.take().unwrap();
                 s.prev_low = None;
-                // Pre-round bars can form and consume anchors after membership begins.
+                // Warm-up bars form and consume anchors without creating pending orders.
                 // Orders and journal entries start only in the monitoring round.
-                if monitor && !live {
+                if monitor && (!live || date < members[code]) {
                     continue;
                 }
                 let fails = filter_failures(&bars[code], i, g6);
                 let mut rejected = false;
-                for n in 0..3 {
+                for n in 0..fails.len() {
                     if fails[n] && p.filters[n] {
                         rejected = true;
                         if live {
-                            skipped.push(event(
-                                code,
-                                b,
-                                ["极端波动", "量比", "G6"][n],
-                                b.close,
-                                0,
-                                &a.date,
-                            ))
+                            skipped.push(event(code, b, ["量比", "G6"][n], b.close, 0, &a.date))
                         }
                     }
                 }
-                if !rejected && (!monitor || date > members[code]) {
+                if !rejected {
                     if live {
                         events.push(event(
                             code,
@@ -250,32 +269,33 @@ pub fn replay(
             }
         }
         if live {
-            let mut value = cash;
-            let mut held = vec![];
-            for (code, s) in &states {
-                if let Some(j) = s.position {
-                    let t = &trades[j];
-                    value += t.mark * t.qty as f64;
-                    held.push((*code).to_string())
-                }
-            }
-            equity.push(Point {
-                date: date.into(),
-                value,
+            equity.push(mark_to_market(
+                date,
                 cash,
-                held,
-            });
+                states.iter().filter_map(|(&code, s)| {
+                    s.position.map(|j| {
+                        let t = &trades[j];
+                        (code, t.qty, t.mark)
+                    })
+                }),
+            ));
         }
     }
     trades.retain(|t| t.sold.as_deref().is_none_or(|day| day >= begin));
     events.retain(|e| e.day.as_str() >= begin);
     skipped.retain(|e| e.day.as_str() >= begin);
+    if monitor && equity.is_empty() {
+        if let Some(last) = index.last() {
+            equity.push(mark_to_market(&last.date, p.capital, std::iter::empty()));
+        }
+    }
     ensure!(!equity.is_empty(), "所选区间没有可用日线");
-    Ok(Report {
+    Ok(Replay {
         asof: equity.last().unwrap().date.clone(),
-        portfolio: p,
         kind: if monitor { "monitor" } else { "research" }.into(),
         checked: now().to_rfc3339(),
+        basis: None,
+        balance: None,
         bars,
         equity,
         trades,
@@ -311,6 +331,7 @@ mod tests {
             available: 100000.,
             exit_anchor: signal,
             exit_day_entry_anchor_high: None,
+            exit_signal: None,
             sold: None,
             exit: 0.,
             reason: String::new(),
@@ -350,7 +371,7 @@ mod tests {
         check_exit(&mut t, &b("doji", 9.15, 9.21, 9.1, 9.15), 0);
         check_exit(&mut t, &b("below-wick", 9.17, 9.20, 9.1, 9.19), 0);
         assert_eq!(t.exit_anchor.date, "08-10");
-        check_exit(&mut t, &b("breakout", 9.16, 9.25, 9.12, 9.22), 0);
+        check_exit(&mut t, &b("breakout", 9.16, 9.25, 9.14, 9.22), 0);
         assert_eq!(t.exit_anchor.date, "breakout");
     }
     #[test]
@@ -382,6 +403,13 @@ mod tests {
         ] {
             assert!(!qualifies_as_rising_anchor(&bar), "{}", bar.date);
         }
+        assert!(qualifies_as_rising_anchor(&b(
+            "2025-06-09",
+            0.359,
+            0.365,
+            0.359,
+            0.362
+        )));
         assert!(qualifies_as_rising_anchor(&b(
             "just below",
             10.1,
@@ -439,7 +467,7 @@ mod tests {
     #[test]
     fn six_vs_five() {
         for up in [5, 6] {
-            assert_eq!(filter_failures(&[], 0, up * 2 > 10)[2], up == 5)
+            assert_eq!(filter_failures(&[], 0, up * 2 > 10)[1], up == 5)
         }
     }
     #[test]
@@ -454,13 +482,22 @@ mod tests {
 #[cfg(test)]
 mod replay_tests {
     use super::*;
+    fn reversal(p: &Portfolio) -> ExperimentDraft {
+        let ResearchDraft::Reversal(draft) = ResearchDraft::from(p) else {
+            panic!("expected a reversal fixture")
+        };
+        draft
+    }
     fn sample() -> (Portfolio, Vec<Bar>) {
         let mut p: Portfolio = serde_json::from_str::<Vec<Portfolio>>(include_str!("seeds.json"))
             .unwrap()
             .remove(0);
         p.members.truncate(1);
         p.members[0].joined = "2020-01-01".into();
-        p.filters = [false; 3];
+        let Strategy::Reversal { filters, .. } = &mut p.strategy else {
+            panic!("expected a reversal fixture")
+        };
+        *filters = [false; 2];
         let bars = [
             (11., 10., 11., 9.8),
             (10., 9., 10.1, 8.9),
@@ -482,9 +519,36 @@ mod replay_tests {
         (p, bars)
     }
     #[test]
+    fn research_and_monitor_apply_portfolio_g6_switch() {
+        let (p, bars) = sample();
+        let mut draft = reversal(&p);
+        let history = History::from([(p.members[0].code.clone(), bars.clone())]);
+        for monitor in [false, true] {
+            let run = |draft: &ExperimentDraft, days: &crate::tdx::Signals| {
+                replay(
+                    draft,
+                    history.clone(),
+                    &bars,
+                    &bars[0].date,
+                    monitor.then_some(p.members.as_slice()),
+                    days,
+                )
+            };
+            let mut days = crate::tdx::Signals::new();
+            draft.filters[1] = false;
+            assert_eq!(run(&draft, &days).unwrap().trades.len(), 1);
+            draft.filters[1] = true;
+            assert!(run(&draft, &days).is_err());
+            days.extend(bars.iter().map(|b| (b.date.clone(), false)));
+            assert!(run(&draft, &days).unwrap().trades.is_empty());
+            days.insert(bars[2].date.clone(), true);
+            assert_eq!(run(&draft, &days).unwrap().trades.len(), 1);
+        }
+    }
+    #[test]
     fn close_must_break_the_anchor_low_to_move_the_entry_anchor() {
-        let (portfolio, _) = sample();
-        let code = portfolio.members[0].code.clone();
+        let (p, _) = sample();
+        let code = p.members[0].code.clone();
         // A bullish, flat or bearish close below the anchor low qualifies.
         for open in [8.72, 8.80, 8.94] {
             let bars: Vec<Bar> = [
@@ -511,11 +575,12 @@ mod replay_tests {
             .collect();
             for monitor in [false, true] {
                 let report = replay(
-                    portfolio.clone(),
+                    &reversal(&p),
                     History::from([(code.clone(), bars.clone())]),
                     &bars,
                     &bars[0].date,
-                    monitor,
+                    monitor.then_some(p.members.as_slice()),
+                    &Default::default(),
                 )
                 .unwrap();
                 assert_eq!(report.trades.len(), 1);
@@ -556,11 +621,12 @@ mod replay_tests {
         for monitor in [false, true] {
             let run = |bars: &[Bar]| {
                 replay(
-                    p.clone(),
+                    &reversal(&p),
                     History::from([(code.clone(), bars.to_vec())]),
                     bars,
                     &bars[0].date,
-                    monitor,
+                    monitor.then_some(p.members.as_slice()),
+                    &Default::default(),
                 )
                 .unwrap()
             };
@@ -568,7 +634,9 @@ mod replay_tests {
             assert_eq!(report.trades.len(), 2);
             let sold = &report.trades[0];
             assert_eq!(sold.anchor, bars[1]);
-            assert_eq!(sold.sold.as_deref(), Some("2025-06-19"));
+            assert_eq!(sold.exit_signal.as_ref(), Some(&bars[5]));
+            assert_eq!(sold.sold.as_deref(), Some("2025-06-20"));
+            assert_eq!(sold.exit, bars[6].open);
             assert_eq!(sold.exit_day_entry_anchor_high, Some(1.336));
             assert_eq!(report.trades[1].anchor, bars[5]);
             assert_eq!(report.trades[1].signal, bars[9]);
@@ -580,13 +648,14 @@ mod replay_tests {
                     .filter(|e| e.day == bars[5].date)
                     .map(|e| e.kind.as_str())
                     .collect::<Vec<_>>(),
-                ["卖点成立", "模拟卖出"]
+                ["卖点成立"]
             );
             // A close equal to the previous bearish low still exits below the sell anchor.
             let mut equal = bars[..6].to_vec();
             equal[5].close = equal[4].low;
             let report = run(&equal);
-            assert_eq!(report.trades[0].sold.as_deref(), Some("2025-06-19"));
+            assert_eq!(report.trades[0].sold, None);
+            assert_eq!(report.trades[0].exit_signal.as_ref(), Some(&equal[5]));
             assert_eq!(report.trades[0].exit_day_entry_anchor_high, None);
         }
     }
@@ -606,11 +675,12 @@ mod replay_tests {
         for monitor in [true, false] {
             let run = |window: &[Bar]| {
                 replay(
-                    p.clone(),
+                    &reversal(&p),
                     History::from([(code.clone(), window.to_vec())]),
                     window,
                     &bars[0].date,
-                    monitor,
+                    monitor.then_some(p.members.as_slice()),
+                    &Default::default(),
                 )
                 .unwrap()
             };
@@ -627,31 +697,133 @@ mod replay_tests {
         }
     }
     #[test]
-    fn suspension_discards_pending_order() {
+    fn buy_waits_for_the_next_tradable_open() {
         let (p, b) = sample();
         let code = p.members[0].code.clone();
         let mut missing = b.clone();
         missing.remove(3);
-        let r = replay(p, History::from([(code, missing)]), &b, &b[0].date, false).unwrap();
+        let r = replay(
+            &reversal(&p),
+            History::from([(code, missing)]),
+            &b,
+            &b[0].date,
+            None,
+            &Default::default(),
+        )
+        .unwrap();
         assert!(r.events.iter().any(|e| e.kind == "买点成立"));
-        assert!(r.trades.is_empty());
+        assert_eq!(r.trades.len(), 1);
+        assert_eq!(r.trades[0].bought, b[4].date);
+        assert_eq!(r.trades[0].price, b[4].open);
+    }
+    #[test]
+    fn sell_signal_keeps_shares_until_a_tradable_open_and_funds_other_buys() {
+        let (mut p, mut bars) = sample();
+        p.capital = 1_100.;
+        // The earlier code's order must be able to use the later code's opening sale.
+        p.members[0].code = "600002".into();
+        let mut second = p.members[0].clone();
+        second.code = "600001".into();
+        p.members.push(second);
+        let mut draft = reversal(&p);
+        draft.cap = 1_100.;
+        bars[3].close = 9.5;
+        bars[3].low = 9.4;
+        let signal_day = bars[3].date.clone();
+        let mut next_open = bars[4].clone();
+        bars[4].volume = 0.;
+        next_open.date = "2026-11-09".into();
+        next_open.open = 9.;
+        next_open.low = 8.8;
+        bars.push(next_open);
+        let mut other = bars[..3].to_vec();
+        for (b, date) in other
+            .iter_mut()
+            .zip(["2026-11-04", "2026-11-05", "2026-11-06"])
+        {
+            b.date = date.into();
+        }
+        other.push(bars[5].clone());
+        for monitor in [false, true] {
+            let run = |length: usize| {
+                let end = &bars[length - 1].date;
+                let history = History::from([
+                    (p.members[0].code.clone(), bars[..length].to_vec()),
+                    (
+                        p.members[1].code.clone(),
+                        other.iter().filter(|b| &b.date <= end).cloned().collect(),
+                    ),
+                ]);
+                replay(
+                    &draft,
+                    history,
+                    &bars[..length],
+                    &bars[0].date,
+                    monitor.then_some(p.members.as_slice()),
+                    &Default::default(),
+                )
+                .unwrap()
+            };
+            let pending = run(5);
+            let t = &pending.trades[0];
+            assert_eq!(t.bought, signal_day);
+            assert_eq!(t.exit_signal.as_ref(), Some(&bars[3]));
+            assert!(t.sold.is_none());
+            assert_eq!(
+                pending.equity.last().unwrap().held,
+                [p.members[0].code.clone()]
+            );
+            assert_eq!(pending.equity.last().unwrap().cash, 40.);
+            assert!(!pending.events.iter().any(|e| e.kind == "模拟卖出"));
+            let filled = run(6);
+            assert_eq!(filled.trades.len(), 2);
+            let t = &filled.trades[0];
+            assert_eq!(t.sold.as_ref(), Some(&bars[5].date));
+            assert_eq!(t.exit, bars[5].open);
+            assert_eq!(filled.trades[1].available, 940.);
+            assert_eq!(filled.trades[1].bought, bars[5].date);
+            assert_eq!(
+                filled
+                    .events
+                    .iter()
+                    .filter(|e| e.kind == "卖点成立")
+                    .count(),
+                1
+            );
+            assert!(filled
+                .events
+                .iter()
+                .any(|e| e.kind == "模拟卖出" && e.day == bars[5].date && e.price == 9.));
+        }
     }
     #[test]
     fn open_trade_carries_across_research_boundary() {
-        let (p, b) = sample();
+        let (mut p, b) = sample();
+        p.capital = 100_000.;
+        let mut draft = reversal(&p);
+        draft.cap = 20_000.;
         let code = p.members[0].code.clone();
-        let r = replay(
-            p.clone(),
-            History::from([(code, b.clone())]),
-            &b,
-            &b[4].date,
-            false,
-        )
-        .unwrap();
+        let run = |members: Option<&[Member]>| {
+            replay(
+                &draft,
+                History::from([(code.clone(), b.clone())]),
+                &b,
+                &b[4].date,
+                members,
+                &Default::default(),
+            )
+            .unwrap()
+        };
+        let r = run(None);
         let t = &r.trades[0];
         assert_eq!(t.bought, b[3].date);
         assert!(t.sold.is_none());
-        assert!((r.equity[0].value - p.capital - (t.mark - t.price) * t.qty as f64).abs() < 1e-7);
+        assert_eq!(t.qty, 1_800);
+        assert_eq!(r.equity[0].cash, 80_920.);
+        assert_eq!(r.equity[0].value, 99_730.);
+        let empty = run(Some(&p.members));
+        assert!(empty.trades.is_empty());
+        assert_eq!(empty.equity[0].value, p.capital);
     }
     #[test]
     fn first_monitored_close_uses_anchor_from_membership_history() {
@@ -659,7 +831,15 @@ mod replay_tests {
         let code = p.members[0].code.clone();
         p.members[0].joined = b[0].date.clone();
         let history = History::from([(code, b.clone())]);
-        let report = replay(p.clone(), history.clone(), &b, &b[2].date, true).unwrap();
+        let report = replay(
+            &reversal(&p),
+            history.clone(),
+            &b,
+            &b[2].date,
+            Some(&p.members),
+            &Default::default(),
+        )
+        .unwrap();
         assert_eq!(report.equity.first().unwrap().date, b[2].date);
         assert!(report
             .events
@@ -667,17 +847,53 @@ mod replay_tests {
             .any(|e| e.kind == "买点成立" && e.day == b[2].date));
         assert!(report.events.iter().all(|e| e.day >= b[2].date));
         p.members[0].joined = b[2].date.clone();
-        let late = replay(p, history, &b, &b[2].date, true).unwrap();
-        assert!(!late
+        let late = replay(
+            &reversal(&p),
+            history.clone(),
+            &b,
+            &b[2].date,
+            Some(&p.members),
+            &Default::default(),
+        )
+        .unwrap();
+        assert!(late
             .events
             .iter()
             .any(|e| e.kind == "买点成立" && e.day == b[2].date));
+        assert!(late.equity[0].held.is_empty());
+        assert_eq!(late.trades[0].bought, b[3].date);
+        p.members[0].joined = b[3].date.clone();
+        let before_join = replay(
+            &reversal(&p),
+            history,
+            &b,
+            &b[0].date,
+            Some(&p.members),
+            &Default::default(),
+        )
+        .unwrap();
+        assert!(before_join.events.is_empty());
+        assert!(before_join.trades.is_empty());
     }
     #[test]
-    fn monitor_never_creates_pre_round_positions() {
+    fn only_research_fills_pending_orders_from_before_the_window() {
         let (p, b) = sample();
         let code = p.members[0].code.clone();
-        let r = replay(p, History::from([(code, b.clone())]), &b, &b[3].date, true).unwrap();
+        let run = |members: Option<&[Member]>| {
+            replay(
+                &reversal(&p),
+                History::from([(code.clone(), b.clone())]),
+                &b,
+                &b[3].date,
+                members,
+                &Default::default(),
+            )
+            .unwrap()
+        };
+        let research = run(None);
+        assert_eq!(research.trades[0].signal.date, b[2].date);
+        assert_eq!(research.trades[0].bought, b[3].date);
+        let r = run(Some(&p.members));
         assert!(r.trades.is_empty());
         assert!(r.events.is_empty())
     }

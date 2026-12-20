@@ -3,36 +3,20 @@ use anyhow::{ensure, Result};
 use chrono::{Datelike, NaiveDate, Timelike};
 use std::{collections::HashMap, sync::Arc, time::Duration};
 
-pub fn execute(
-    s: &Server,
-    id: i64,
-    years: u32,
-    filters: Option<[bool; 3]>,
-    day: Option<NaiveDate>,
-) -> Result<Report> {
-    let monitor = filters.is_none();
-    ensure!(
-        s.busy.lock().unwrap().insert((id, monitor)),
-        "本组合正在计算"
-    );
+pub fn execute(s: &Server, p: &Portfolio, scheduled: Option<NaiveDate>) -> Result<bool> {
+    if !s.busy.lock().unwrap().insert(p.id) {
+        return Ok(false);
+    }
     let result = (|| {
         let mut c = store::db(&s.database)?;
-        let mut p = store::get(&c, id)?;
-        if let Some(f) = filters {
-            p.filters = f;
+        let r = service::monitor(&s.database, p.clone())?;
+        if let Some(day) = scheduled {
+            ensure!(r.replay.asof == day.to_string(), "行情尚未更新至 {day}");
         }
-        ensure!(!monitor || p.started.is_some(), "该组合未跟踪");
-        let r = service::calculate(&s.database, p, years, monitor)?;
-        if let Some(day) = day {
-            ensure!(r.asof == day.to_string(), "行情尚未更新至 {day}");
-        }
-        store::commit(&mut c, &r)?;
-        if monitor {
-            store::check_status(&c, &r.portfolio, r.asof.parse()?, "")?;
-        }
-        Ok(r)
+        store::commit_monitor(&mut c, &r)?;
+        Ok(true)
     })();
-    s.busy.lock().unwrap().remove(&(id, monitor));
+    s.busy.lock().unwrap().remove(&p.id);
     result
 }
 
@@ -60,8 +44,9 @@ fn check(s: &Server, day: NaiveDate, verified: &mut HashMap<i64, (i64, NaiveDate
         }
     }
     for p in items {
-        match execute(s, p.id, p.years, None, Some(day)) {
-            Ok(_) => {
+        match execute(s, &p, Some(day)) {
+            Ok(false) => continue,
+            Ok(true) => {
                 verified.insert(p.id, (p.revision, day));
             }
             Err(e) => {

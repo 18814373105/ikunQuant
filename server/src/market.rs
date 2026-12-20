@@ -5,6 +5,12 @@ use reqwest::blocking::Client;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{collections::BTreeMap, time::Duration};
+mod sina;
+
+fn is_index(s: &str) -> bool {
+    matches!(s, "sh000001" | "sh000300")
+}
+
 #[derive(Clone, Serialize, Deserialize, PartialEq)]
 pub struct QuoteSet {
     pub symbol: String,
@@ -15,6 +21,26 @@ pub struct QuoteSet {
     pub from: String,
     pub through: String,
     pub bars: Vec<Bar>,
+}
+impl QuoteSet {
+    pub fn retains_history(&self, old: &Self) -> bool {
+        self.from <= old.from
+            && self.through >= old.through
+            && old.bars.iter().all(|bar| {
+                self.bars
+                    .binary_search_by(|next| next.date.cmp(&bar.date))
+                    .is_ok()
+            })
+    }
+
+    // Restrict the in-memory replay input, never the series stored in the shared cache.
+    pub fn restrict(&mut self, from: &str, through: &str) {
+        let within = |date: &str| date >= from && date <= through;
+        self.bars.retain(|bar| within(&bar.date));
+        self.invalid_days.retain(|date| within(date));
+        self.invalid_days.sort_unstable();
+        self.invalid_days.dedup();
+    }
 }
 pub fn client() -> Result<Client> {
     Ok(Client::builder()
@@ -51,28 +77,60 @@ fn parse(fields: &[&str]) -> Result<Bar> {
         volume: fields[5].parse()?,
     })
 }
-fn tencent(c: &Client, s: &str, start: &str, end: &str) -> Result<(String, Vec<Bar>)> {
+// Tencent can return only "day" for an ETF without any adjustments.
+// Accept that series only with a matching, identity-only forward factor history.
+fn identity_history(body: &str, symbol: &str) -> Result<()> {
+    let data = sina::factor_data(body, symbol)?;
+    ensure!(
+        data["total"] == 1 && data["data"][0]["f"] == "1",
+        "未确认该 ETF 的前复权因子恒为 1"
+    );
+    Ok(())
+}
+
+fn tencent(
+    c: &Client,
+    s: &str,
+    start: &str,
+    end: &str,
+    verified: &mut bool,
+) -> Result<(String, Vec<Bar>)> {
     let data: Value = c
         .get("https://web.ifzq.gtimg.cn/appstock/app/fqkline/get")
         .query(&[("param", format!("{s},day,{start},{end},640,qfq"))])
         .send()?
         .error_for_status()?
         .json()?;
-    tencent_payload(&data, s)
+    tencent_payload(&data, s, || {
+        if !*verified {
+            identity_history(&sina::factors(c, s)?, s)?;
+            *verified = true;
+        }
+        Ok(())
+    })
 }
-fn tencent_payload(data: &Value, s: &str) -> Result<(String, Vec<Bar>)> {
+fn tencent_payload(
+    data: &Value,
+    s: &str,
+    verify: impl FnOnce() -> Result<()>,
+) -> Result<(String, Vec<Bar>)> {
     let item = &data["data"][s];
-    let raw = item["qfqday"]
-        .as_array()
-        .or_else(|| {
-            if matches!(s, "sh000001" | "sh000300") {
-                item["day"].as_array()
-            } else {
-                None
-            }
-        })
-        .context("腾讯未返回前复权序列")?;
     let name = item["qt"][s][1].as_str().unwrap_or("").to_string();
+    let raw = if let Some(rows) = item["qfqday"].as_array() {
+        rows
+    } else {
+        let rows = item["day"].as_array().context("腾讯未返回日线")?;
+        if !is_index(s) {
+            ensure!(
+                (s.starts_with("sz159") || s.starts_with("sh5"))
+                    && name.contains("ETF")
+                    && item["qt"][s][2] == s[2..],
+                "腾讯未返回前复权序列"
+            );
+            verify().context("腾讯仅返回普通日线，无法确认 ETF 无复权调整")?;
+        }
+        rows
+    };
     let mut bars = vec![];
     for row in raw {
         let v = row.as_array().context("腾讯日线格式异常")?;
@@ -140,19 +198,29 @@ pub fn stock_history(code: &str, end: NaiveDate) -> Result<Vec<Bar>> {
     Ok(history.into_values().collect())
 }
 
-fn fetch(c: &Client, s: &str, from: NaiveDate, end: NaiveDate, source: &str) -> Result<QuoteSet> {
+pub type Fetch = fn(&Client, &str, NaiveDate, NaiveDate, &str) -> Result<QuoteSet>;
+pub fn fetch(
+    c: &Client,
+    s: &str,
+    from: NaiveDate,
+    end: NaiveDate,
+    source: &str,
+) -> Result<QuoteSet> {
     let mut start = from;
     let mut all = BTreeMap::new();
     let mut name = String::new();
     let mut invalid = Vec::new();
+    let mut verified = false;
     while start <= end {
-        let to = if source == "东方财富" {
+        let to = if source != "腾讯" {
             end
         } else {
             (start + Days::new(710)).min(end)
         };
         let (n, rows) = if source == "腾讯" {
-            tencent(c, s, &start.to_string(), &to.to_string())?
+            tencent(c, s, &start.to_string(), &to.to_string(), &mut verified)?
+        } else if source == "新浪" {
+            sina::daily(c, s, start, to)?
         } else {
             east(c, s, &start.to_string(), &to.to_string())?
         };
@@ -192,6 +260,16 @@ pub fn refresh(
     end: NaiveDate,
     cache: Option<&QuoteSet>,
 ) -> Result<QuoteSet> {
+    refresh_with(c, s, start, end, cache, fetch)
+}
+pub fn refresh_with(
+    c: &Client,
+    s: &str,
+    start: NaiveDate,
+    end: NaiveDate,
+    cache: Option<&QuoteSet>,
+    fetch: Fetch,
+) -> Result<QuoteSet> {
     if let Some(q) = cache {
         if q.from <= start.to_string()
             && q.through == end.to_string()
@@ -201,8 +279,14 @@ pub fn refresh(
         }
     }
     let mut errors = vec![];
-    for source in ["腾讯", "东方财富"] {
-        let compatible = cache.filter(|q| q.source == source && q.from <= start.to_string());
+    let index = is_index(s);
+    let sina = index || s.starts_with("sh5") || s.starts_with("sz159");
+    for source in ["腾讯", "东方财富"]
+        .into_iter()
+        .chain(sina.then_some("新浪"))
+    {
+        let compatible =
+            cache.filter(|q| (q.source == source || index) && q.from <= start.to_string());
         let first = compatible
             .and_then(|q| q.bars.iter().rev().nth(5))
             .and_then(|b| b.date.parse::<NaiveDate>().ok())
@@ -216,8 +300,31 @@ pub fn refresh(
                     .iter()
                     .filter_map(|b| prices.get(&b.date).map(|prev| (*prev, b)))
                     .collect();
-                if changed_basis(&overlap) {
+                // Index levels are unadjusted. Providers may report volume
+                // in different units, so validate the overlapping closes.
+                let changed = if index {
+                    overlap.is_empty()
+                        || overlap.iter().any(|(a, b)| {
+                            ((a.close * 100.).round() - (b.close * 100.).round()).abs() > 1.
+                        })
+                } else {
+                    changed_basis(&overlap)
+                };
+                if changed {
                     return fetch(c, s, start, end, source);
+                }
+                // The overlap verifies continuity when an index source changes.
+                // Keep the original closes and append only new sessions.
+                if index && old.source != source {
+                    let last = &old.bars.last().context("缺少指数收盘")?.date;
+                    fresh.bars.retain(|b| b.date > *last);
+                    fresh.invalid_days.retain(|d| d > last);
+                    let mut extended = old.clone();
+                    extended.bars.append(&mut fresh.bars);
+                    extended.invalid_days.append(&mut fresh.invalid_days);
+                    extended.through = fresh.through;
+                    extended.source = fresh.source;
+                    return Ok(extended);
                 }
                 let mut prior: Vec<_> = old
                     .bars
@@ -248,7 +355,18 @@ pub fn refresh(
             }
         }) {
             Ok(q) => return Ok(q),
-            Err(e) => errors.push(format!("{source}: {e:#}")),
+            Err(e) => {
+                let detail = match e.downcast_ref::<reqwest::Error>() {
+                    Some(r) if r.is_timeout() => "请求超时".into(),
+                    Some(r) => match r.status() {
+                        Some(status) => format!("HTTP {}", status.as_u16()),
+                        None if r.is_decode() => "行情响应格式异常".into(),
+                        None => "行情连接失败".into(),
+                    },
+                    None => format!("{e:#}"),
+                };
+                errors.push(format!("{source}：{detail}"));
+            }
         }
     }
     Err(anyhow!("{}", errors.join("；")))
@@ -260,7 +378,25 @@ mod tests {
     #[test]
     fn rejects_raw_stock_or_etf() {
         let j = serde_json::json!({"data":{"sz159919":{"day":[["2026-11-25","4.18","4.14","4.19","4.13","200"]]}}});
-        assert!(tencent_payload(&j, "sz159919").is_err());
+        assert!(tencent_payload(&j, "sz159919", || panic!()).is_err());
+    }
+    #[test]
+    fn day_only_etf_needs_verified_identity_factors() {
+        let s = "sz159755";
+        let j = serde_json::json!({"data":{s:{"qt":{s:["51","电池ETF广发","159755"]},"day":[["2026-12-18","0.701","0.687","0.706","0.686","2155121"]]}}});
+        let identity = r#"var sz159755qfq={"total":1,"data":[{"d":"1900-01-01","f":"1","s":"1.0000000000000000","u":"0.0000000000000000"}]}
+/* signature */"#;
+        let (_, bars) = tencent_payload(&j, s, || identity_history(identity, s)).unwrap();
+        assert_eq!(bars[0].close, 0.687);
+        for bad in [
+            "",
+            &identity.replace("159755", "159919"),
+            &identity.replace("1900", "2025"),
+            &identity.replace("1.000", "0.900"),
+            &identity.replace(":1,", ":2,"),
+        ] {
+            assert!(tencent_payload(&j, s, || identity_history(bad, s)).is_err());
+        }
     }
     #[test]
     fn adjustment_change_requires_replacement() {
@@ -270,6 +406,52 @@ mod tests {
         assert!(changed_basis(&[(&b, &corrected)]));
         assert!(changed_basis(&[]));
         assert!(!changed_basis(&[(&b, &b)]));
+    }
+    #[test]
+    fn index_can_extend_cached_closes_across_sources() -> Result<()> {
+        let start: NaiveDate = "2026-11-16".parse()?;
+        let end: NaiveDate = "2026-11-27".parse()?;
+        fn sample(s: &str, from: NaiveDate, through: NaiveDate, source: &str) -> Result<QuoteSet> {
+            let bars = from
+                .iter_days()
+                .take_while(|d| *d <= through)
+                .map(|d| parse(&[&d.to_string(), "3990", "3990.70", "4000", "3980", "1000"]))
+                .collect::<Result<Vec<_>>>()?;
+            Ok(QuoteSet {
+                symbol: s.into(),
+                name: String::new(),
+                source: source.into(),
+                invalid_days: vec![],
+                from: from.to_string(),
+                through: through.to_string(),
+                bars,
+            })
+        }
+        let c = client()?;
+        let mut cached = sample("sh000300", start, end, "东方财富")?;
+        cached.from = "2016-11-28".into();
+        let out = refresh_with(
+            &c,
+            "sh000300",
+            start,
+            end + Days::new(3),
+            Some(&cached),
+            |_, s, from, through, source| {
+                assert_eq!(from.to_string(), "2026-11-22");
+                ensure!(source == "新浪", "行情中断");
+                let mut q = sample(s, from, through, source)?;
+                for b in &mut q.bars {
+                    b.close = 3990.69;
+                    b.volume = 999.;
+                }
+                Ok(q)
+            },
+        )?;
+        assert!(out.retains_history(&cached));
+        assert!(out.bars.starts_with(&cached.bars));
+        assert_eq!(out.bars.len(), cached.bars.len() + 3);
+        assert_eq!(out.bars.last().unwrap().date, "2026-11-30");
+        Ok(())
     }
     #[test]
     fn shanghai_index_and_shenzhen_stock_have_separate_keys() {

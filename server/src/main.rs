@@ -1,12 +1,18 @@
 mod api;
+mod balance;
 mod engine;
+mod experiments;
 mod mail;
 mod market;
 mod model;
 mod monitor;
+mod rounds;
 mod service;
+mod signals;
 mod spot;
 mod store;
+mod studies;
+mod tdx;
 
 use anyhow::{Context, Result};
 use axum::{routing::post, Router};
@@ -30,7 +36,19 @@ struct Settings {
 struct Server {
     database: PathBuf,
     token: String,
-    busy: Mutex<HashSet<(i64, bool)>>,
+    busy: Mutex<HashSet<i64>>,
+    studies: studies::Workers,
+}
+impl Server {
+    fn new(database: PathBuf, token: String) -> Result<Self> {
+        store::init(&database)?;
+        Ok(Self {
+            studies: studies::Workers::start(&database)?,
+            database,
+            token,
+            busy: Mutex::default(),
+        })
+    }
 }
 
 #[tokio::main]
@@ -54,12 +72,7 @@ async fn main() -> Result<()> {
     lock.try_lock().context("已有服务正在使用这个数据库")?;
     let mailer = mail::Mailer::new(settings.mail)?;
     let listener = tokio::net::TcpListener::bind(settings.listen).await?;
-    store::init(&database)?;
-    let server = Arc::new(Server {
-        database,
-        token: settings.token,
-        busy: Mutex::default(),
-    });
+    let server = Arc::new(Server::new(database, settings.token)?);
     mail::start(server.database.clone(), mailer);
     monitor::start(server.clone());
     eprintln!("研究台服务已启动：{}", listener.local_addr()?);

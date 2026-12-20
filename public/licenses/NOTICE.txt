@@ -1,3 +1,0 @@
-Lightweight Charts™ by TradingView, Inc.
-https://www.tradingview.com/lightweight-charts/
-The interactive charts display the library's TradingView attribution.

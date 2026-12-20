@@ -1,38 +1,44 @@
-import { useLayoutEffect, useRef, type ReactNode } from "react";
+import { type ReactNode } from "react";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 
 export function Modal({
   title,
+  description,
   close,
-  busy = false,
+  busy,
   children,
 }: {
   title: string;
+  description?: string;
   close: () => void;
-  busy?: boolean;
+  busy: boolean;
   children: ReactNode;
 }) {
-  const ref = useRef<HTMLDialogElement>(null);
-  useLayoutEffect(() => {
-    const dialog = ref.current!,
-      previous = document.activeElement;
-    dialog.showModal();
-    return () => {
-      dialog.close();
-      if (previous instanceof HTMLElement && previous.isConnected)
-        previous.focus({ preventScroll: true });
-    };
-  }, []);
   return (
-    <dialog
-      className="dialog"
-      ref={ref}
-      aria-label={title}
-      onCancel={(e) => {
-        e.preventDefault();
-        if (!busy) close();
+    <Dialog
+      open
+      onOpenChange={(open) => {
+        if (!open && !busy) close();
       }}
     >
-      {children}
-    </dialog>
+      <DialogContent
+        className="max-h-[92dvh] overflow-y-auto sm:max-w-xl"
+        {...(!description && { "aria-describedby": undefined })}
+        showCloseButton={!busy}
+        onInteractOutside={(event) => event.preventDefault()}
+      >
+        <DialogHeader className="pr-6">
+          <DialogTitle className="wrap-anywhere">{title}</DialogTitle>
+          {description && <DialogDescription>{description}</DialogDescription>}
+        </DialogHeader>
+        {children}
+      </DialogContent>
+    </Dialog>
   );
 }

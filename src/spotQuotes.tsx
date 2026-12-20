@@ -1,3 +1,10 @@
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from "@/components/ui/tooltip";
+import { Spinner } from "@/components/ui/spinner";
+import { Badge } from "@/components/ui/badge";
 import { useEffect, useState } from "react";
 import { invoke } from "./api";
 import { px } from "./types";
@@ -74,18 +81,33 @@ export function useSpotQuotes(codes: string[]): SpotFeed {
 }
 export function SpotPrice({ feed, code }: { feed: SpotFeed; code: string }) {
   const q = feed.quotes[code];
-  if (!q) return <span title={feed.status || "等待行情源报价"}>—</span>;
+  if (!q) {
+    if (!feed.status) return <Spinner aria-label="等待报价" />;
+    return (
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <span aria-label={feed.status}>—</span>
+        </TooltipTrigger>
+        <TooltipContent>{feed.status}</TooltipContent>
+      </Tooltip>
+    );
+  }
   const day = new Date(feed.now + 8 * 3600000).toISOString().slice(0, 10);
   const delayed =
     session(feed.now) &&
     feed.now - Date.parse(q.at.replace(" ", "T") + "+08:00") > 90000;
   return (
-    <span className="spotPrice" title={"腾讯行情 · 北京时间 " + q.at}>
-      {px(q.price)}
-      <small>
-        {day === q.at.slice(0, 10) ? q.at.slice(11) : q.at.slice(0, 10)}
-        {delayed ? " · 未更新" : ""}
-      </small>
-    </span>
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <span className="inline-flex flex-col items-end gap-0.5 whitespace-nowrap tabular-nums">
+          <span>{px(q.price)}</span>
+          <small>
+            {day === q.at.slice(0, 10) ? q.at.slice(11) : q.at.slice(0, 10)}
+          </small>
+          {delayed && <Badge variant="warning">未更新</Badge>}
+        </span>
+      </TooltipTrigger>
+      <TooltipContent>腾讯行情 · 北京时间 {q.at}</TooltipContent>
+    </Tooltip>
   );
 }

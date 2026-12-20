@@ -64,14 +64,20 @@ fn dismiss(app: &AppHandle) {
     }
 }
 #[tauri::command]
-pub fn show_workspace(app: AppHandle, signal_key: Option<String>) -> tauri::Result<()> {
+pub fn show_workspace(
+    app: AppHandle,
+    show_signals: bool,
+    signal_key: Option<String>,
+) -> tauri::Result<()> {
     let main = app
         .get_webview_window("main")
         .ok_or(tauri::Error::WindowNotFound)?;
     main.unminimize()?;
     main.show()?;
     main.set_focus()?;
-    app.emit_to("main", "show-today-signals", signal_key)?;
+    if show_signals {
+        app.emit_to("main", "show-today-signals", signal_key)?;
+    }
     dismiss(&app);
     Ok(())
 }
@@ -211,7 +217,7 @@ pub fn install(app: &tauri::App) -> Result<()> {
         })
         .on_menu_event(|app, e| match e.id.as_ref() {
             "show" => {
-                if let Err(e) = show_workspace(app.clone(), None) {
+                if let Err(e) = show_workspace(app.clone(), false, None) {
                     eprintln!("打开工作台：{e}");
                 }
             }

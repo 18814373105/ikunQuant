@@ -1,4 +1,5 @@
 import type { Evidence, PriceLevel } from "./PricePlot";
+import { candleColors } from "./candleColors";
 import { type Trade, money, px, reason } from "./types";
 
 export function tradeEvidence(
@@ -11,7 +12,7 @@ export function tradeEvidence(
       title: "下跌锚点",
       date: t.anchor.date,
       price: t.anchor.high,
-      color: "#edbd73",
+      color: "var(--chart-2)",
       caption: "最高 " + px(t.anchor.high),
       detail: `${t.anchor.date} 下跌锚点收盘 ${px(t.anchor.close)}，本根最高价 ${px(t.anchor.high)} 作为突破价。`,
     },
@@ -20,7 +21,7 @@ export function tradeEvidence(
       title: "买入信号",
       date: t.signal.date,
       price: t.signal.close,
-      color: "#c0a3ff",
+      color: "var(--chart-3)",
       caption: "阳线收 " + px(t.signal.close),
       detail: `${t.signal.date} 阳线收盘 ${px(t.signal.close)}，高于锚点 ${px(t.anchor.high)}。过滤通过，按下一交易日开盘价买入。`,
     },
@@ -29,7 +30,7 @@ export function tradeEvidence(
       title: "开盘买入",
       date: t.bought,
       price: t.price,
-      color: "#ff727c",
+      color: candleColors.up,
       caption: "开盘 " + px(t.price),
       detail: `${t.bought} 按开盘价 ${px(t.price)} 买入 ${t.qty.toLocaleString()} 股 / 份，成交额 ¥${money(t.price * t.qty)}，买前现金 ¥${money(t.available)}。`,
     },
@@ -42,7 +43,7 @@ export function tradeEvidence(
       color: steps[0].color,
     },
   ];
-  if (t.sold) {
+  if (t.exit_signal) {
     const threshold =
       t.reason === "ANCHOR"
         ? t.exit_anchor.low
@@ -60,19 +61,26 @@ export function tradeEvidence(
       ? ""
       : ` 同日形成下一轮下跌锚点，突破价 ${px(t.exit_day_entry_anchor_high)}。`;
     steps.push({
-      id: "sell",
-      title: "收盘卖出",
-      date: t.sold,
-      price: t.exit,
-      color: "#40c697",
-      caption: "收盘 " + px(t.exit) + " · " + why,
-      detail: `${why}。收盘 ${px(t.exit)} ${t.reason === "ANCHOR" ? "<" : "≤"} ${px(threshold)}（${rule}）。${nextAnchor}`,
+      id: "sell-signal",
+      title: "卖出信号",
+      date: t.exit_signal.date,
+      price: t.exit_signal.close,
+      color: candleColors.down,
+      caption: "收盘 " + px(t.exit_signal.close) + " · " + why,
+      detail: `${why}。收盘 ${px(t.exit_signal.close)} ${t.reason === "ANCHOR" ? "<" : "≤"} ${px(threshold)}（${rule}）。${nextAnchor}`,
     });
     levels.push({
       from: t.reason === "ANCHOR" ? t.exit_anchor.date : t.bought,
-      to: t.sold,
+      to: t.exit_signal.date,
       price: threshold,
-      color: "#40c697",
+      color: candleColors.down,
+    });
+  }
+  if (t.sold) {
+    steps.push({
+      id: "sell", title: "卖出成交", date: t.sold, price: t.exit,
+      color: candleColors.down, caption: "成交 " + px(t.exit),
+      detail: `${t.sold} 卖出 ${t.qty.toLocaleString()} 股 / 份，成交价 ${px(t.exit)}。`,
     });
   }
   return { steps, levels };

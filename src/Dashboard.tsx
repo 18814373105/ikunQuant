@@ -1,283 +1,387 @@
-import { useEffect, useState } from "react";
-import { RecentSignals } from "./RecentSignals";
+import { useState } from "react";
 import {
-  shanghaiDay,
-  recentSignals,
-  type SignalRequest,
-} from "./monitorSignals";
-import { Desk } from "./Desk";
+  ArrowUpRight,
+  ArrowDown,
+  ArrowUp,
+  ArrowUpDown,
+  ChartSpline,
+  ChevronRight,
+  Layers,
+} from "lucide-react";
+import { RequestError } from "./RequestError";
 import { Trace } from "./Trace";
-import { MonitorEquity } from "./MonitorEquity";
-import { invoke } from "./api";
-import { type SpotFeed, SpotPrice } from "./spotQuotes";
-import { PanelHead, Sheet, signed } from "./Sheets";
+import { EquityTrend } from "./EquityTrend";
 import {
+  Dialog,
+  DialogContent,
+  DialogHeader,
+  DialogTitle,
+  DialogDescription,
+  DialogTrigger,
+} from "@/components/ui/dialog";
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from "@/components/ui/tooltip";
+import { Alert, AlertTitle } from "@/components/ui/alert";
+import { recentSignals } from "./monitorSignals";
+import {
+  Card,
+  CardContent,
+  CardTitle,
+  CardHeader,
+  CardAction,
+} from "@/components/ui/card";
+import { Button } from "@/components/ui/button";
+import { Badge } from "@/components/ui/badge";
+import {
+  Select,
+  SelectTrigger,
+  SelectValue,
+  SelectContent,
+  SelectGroup,
+  SelectItem,
+} from "@/components/ui/select";
+import {
+  Table,
+  TableRow,
+  TableHead,
+  TableBody,
+  TableHeader,
+  TableCell,
+} from "@/components/ui/table";
+import { cn } from "cn";
+import {
+  money as num,
+  color as tint,
   type Monitor,
-  type Entry,
-  money,
-  color,
-  pnl,
-  cname,
-  reason,
-  px,
-  eventSide,
-  eventLabel,
+  type Portfolio,
+  type StrategySignal,
+  strategyLabels,
+  strategyOf,
 } from "./types";
-
-export function Dashboard({
+import { signed as sign } from "./Sheets";
+import { commonCloses, inRange, monitorMetrics } from "./performance";
+import { SectionCards, SignalItems, Distribution } from "./Topline";
+import { PerformanceCard, type Mode } from "./DashboardChart";
+export function FilterScope({
   monitors,
-  signalRequest,
-  loaded,
+  scope,
+  select,
+}: {
+  monitors: Monitor[];
+  scope: number;
+  select: (id: number) => void;
+}) {
+  return (
+    <Select value={String(scope)} onValueChange={(s) => select(+s)}>
+      <SelectTrigger
+        className="max-w-[min(25vw,240px)]"
+        aria-label="看板组合范围"
+        size="sm"
+      >
+        <Layers />
+        <SelectValue />
+      </SelectTrigger>
+      <SelectContent>
+        <SelectGroup>
+          <SelectItem value="0">全部组合</SelectItem>
+          {monitors.map(({ portfolio: f }) => (
+            <SelectItem key={f.id} value={String(f.id)}>
+              {f.name}
+            </SelectItem>
+          ))}
+        </SelectGroup>
+      </SelectContent>
+    </Select>
+  );
+}
+const cols = [
+  { label: "总权益", field: "value" },
+  { label: "单日盈亏", field: "daily" },
+  { label: "累计收益率", field: "gain" },
+] as const;
+function FundTable({
+  retry,
+  rows,
+  open,
+  select,
   disconnected,
-  spot,
+}: {
+  rows: Monitor[];
+  retry: (targets: Portfolio[]) => React.ReactNode;
+  open: (id: number) => void;
+  select: (id: number) => void;
+  disconnected: boolean;
+}) {
+  const [sort, setSort] = useState(0);
+  const list = rows.map(monitorMetrics);
+  const mixedDates = rows.some(
+    (m) => m.summary?.date !== rows[0].summary?.date,
+  );
+  if (sort)
+    list.sort((a, b) => {
+      const { field } = cols[Math.abs(sort) - 1];
+      const x = a[field],
+        y = b[field];
+      return x === null
+        ? Number(y !== null)
+        : y === null
+          ? -1
+          : Math.sign(sort) * (y - x);
+    });
+  return (
+    <Table aria-label="组合表现" className="fundtable desk-funds">
+      <TableHeader>
+        <TableRow>
+          <TableHead className="pl-5">组合</TableHead>
+          {cols.map(({ label }, i) => {
+            const active = Math.abs(sort) === i + 1;
+            const Icon = !active ? ArrowUpDown : sort > 0 ? ArrowDown : ArrowUp;
+            return (
+              <TableHead
+                key={label}
+                className="text-right"
+                aria-sort={
+                  !active ? "none" : sort > 0 ? "descending" : "ascending"
+                }
+              >
+                <Button
+                  className="-mr-1.5"
+                  size="xs"
+                  variant="ghost"
+                  aria-label={"按" + label + "排序"}
+                  onClick={() =>
+                    setSort(active ? (sort > 0 ? -sort : 0) : i + 1)
+                  }
+                >
+                  {label}
+                  <Icon data-icon="inline-end" />
+                </Button>
+              </TableHead>
+            );
+          })}
+          <TableHead className="spark text-center">近30日</TableHead>
+          <TableHead className="w-8" />
+        </TableRow>
+      </TableHeader>
+      <TableBody>
+        {list.map(({ m, value, daily, gain, profit }) => {
+          const p = m.portfolio;
+          return (
+            <TableRow key={p.id}>
+              <TableCell className="pl-5">
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      className="max-w-40 h-6 -ml-2.5"
+                      onClick={() => select(p.id)}
+                    >
+                      <span className="truncate">{p.name}</span>
+                    </Button>
+                  </TooltipTrigger>
+                  <TooltipContent className="max-w-72 wrap-anywhere">
+                    {p.name} · 已运行 {m.days} 天<br />
+                    {m.asof} · 累计收益{" "}
+                    {profit !== null ? sign(profit) + " 元" : "—"}
+                    {m.error && <div>收盘检查失败</div>}
+                  </TooltipContent>
+                </Tooltip>
+                <div className="text-xs text-muted-foreground mt-0.5">
+                  {strategyLabels[strategyOf(p)]} ·{" "}
+                  {m.error
+                    ? "待核对"
+                    : !m.summary
+                      ? "待收盘"
+                      : mixedDates
+                        ? m.summary.date
+                        : "持仓 " + m.summary.held.length + " 只"}
+                </div>
+              </TableCell>
+              <TableCell className="text-right font-medium">
+                {value === null ? "—" : num(value)}
+              </TableCell>
+              <TableCell
+                className={cn("text-right font-medium", tint(daily ?? 0))}
+              >
+                {daily === null ? "—" : sign(daily)}
+              </TableCell>
+              <TableCell
+                className={cn("text-right font-medium", tint(gain ?? 0))}
+              >
+                {gain === null ? "—" : sign(gain) + "%"}
+              </TableCell>
+              <TableCell className="spark">
+                <div className="flex justify-center">
+                  <Trace
+                    values={inRange(commonCloses([m]), 30).map((p) => p.equity)}
+                  />
+                </div>
+              </TableCell>
+              <TableCell className="pr-3">
+                <div className="flex items-center">
+                  <Dialog>
+                    <DialogTrigger asChild>
+                      <Button
+                        variant="ghost"
+                        size="icon-xs"
+                        aria-label={p.name + "权益走势与指数对比"}
+                      >
+                        <ChartSpline />
+                      </Button>
+                    </DialogTrigger>
+                    <DialogContent className="sm:max-w-[min(90vw,960px)]">
+                      <DialogHeader className="sr-only">
+                        <DialogTitle>{p.name}</DialogTitle>
+                        <DialogDescription>
+                          本轮权益走势与指数对比
+                        </DialogDescription>
+                      </DialogHeader>
+                      <Card className="h-[min(72vh,540px)] min-w-0 mt-4">
+                        <EquityTrend
+                          source={m}
+                          disconnected={disconnected}
+                          retry={retry([p])}
+                        />
+                      </Card>
+                    </DialogContent>
+                  </Dialog>
+                  <Button
+                    variant="ghost"
+                    size="icon-xs"
+                    aria-label={"查看" + p.name + "组合详情"}
+                    onClick={() => open(p.id)}
+                  >
+                    <ChevronRight />
+                  </Button>
+                </div>
+              </TableCell>
+            </TableRow>
+          );
+        })}
+      </TableBody>
+    </Table>
+  );
+}
+export function Dashboard({
+  retry,
+  monitors,
+  selected,
+  select,
+  allSignals,
+  disconnected,
   library,
   signal,
   ledger,
 }: {
-  signalRequest?: SignalRequest;
   monitors: Monitor[];
-  loaded: boolean;
+  selected?: Monitor;
+  select: (id: number) => void;
+  allSignals: () => void;
   disconnected: boolean;
-  spot: SpotFeed;
   library: () => void;
-  signal: (id: number, e: Entry) => void;
+  signal: (s: StrategySignal) => void;
   ledger: (id: number) => void;
+  retry: (targets: Portfolio[]) => React.ReactNode;
 }) {
-  const [selection, select] = useState(0),
-    [tab, setTab] = useState("当前持仓");
-  const selected =
-    monitors.find((m) => m.portfolio.id === selection) ?? monitors[0];
-  const [entries, setEntries] = useState<Entry[]>([]),
-    [logState, setLogState] = useState("");
-  useEffect(() => {
-    let active = true;
-    if (tab === "买卖日志" && selected) {
-      setEntries([]);
-      setLogState("正在读取买卖日志…");
-      invoke<Entry[]>("ledger", { id: selected.portfolio.id })
-        .then((list) => {
-          if (active) {
-            setEntries(list);
-            setLogState(list.length ? "" : "暂无买卖日志");
-          }
-        })
-        .catch((e) => {
-          if (active) setLogState(String(e));
-        });
-    }
-    return () => {
-      active = false;
-    };
-  }, [tab, selected]);
-  const day = shanghaiDay.format(new Date(spot.now));
-  const recent = recentSignals(monitors);
-  const today = recent.filter((s) => s.event.day === day);
-  const valued = monitors.filter((m) => m.summary);
-  const value = valued.reduce((sum, m) => sum + m.summary!.value, 0);
-  const capital = valued.reduce((sum, m) => sum + m.portfolio.capital, 0);
-  const complete = !!monitors.length && valued.length === monitors.length;
-  const account = selected?.summary;
-  const inspector = (
-    <>
-      <RecentSignals
-        key={signalRequest?.sequence ?? 0}
-        monitors={monitors}
-        signals={recent}
-        day={day}
-        loaded={loaded}
-        request={signalRequest}
-        showChart={signal}
-      />
-      <PanelHead title={selected?.portfolio.name ?? "组合详情"}>
-        <button
-          disabled={!selected}
-          onClick={() => selected && ledger(selected.portfolio.id)}
-        >
-          持仓与日志
-        </button>
-      </PanelHead>
-      <div className="dockTabs">
-        {["当前持仓", "买卖日志"].map((t) => (
-          <button key={t} aria-pressed={t === tab} onClick={() => setTab(t)}>
-            {t}
-          </button>
-        ))}
-      </div>
-      {selected?.error && <p className="note">{selected.error}</p>}
-      {tab === "当前持仓" ? (
-        <>
-          <Sheet columns={["证券", "持仓数量", "浮动盈亏 / 元"]}>
-            {selected?.trades.map((t) => (
-              <tr key={t.code}>
-                <td>
-                  {cname(selected.portfolio, t.code)}
-                  <small className="subCode">{t.code}</small>
-                </td>
-                <td title={"成本 " + px(t.price)}>{t.qty.toLocaleString()}</td>
-                <td className={color(pnl(t))} title="按确认收盘价计算">
-                  {signed(pnl(t))}
-                </td>
-              </tr>
-            ))}
-          </Sheet>
-          {!selected?.trades.length && (
-            <p className="empty">{account ? "当前空仓" : "暂无持仓快照"}</p>
-          )}
-          <dl className="propertyList cash">
-            <dt>可用现金 / 元</dt>
-            <dd>{account ? money(account.cash) : "—"}</dd>
-            <dt>持仓市值 / 元</dt>
-            <dd>{account ? money(account.value - account.cash) : "—"}</dd>
-          </dl>
-          {!!selected?.trades.length && (
-            <details className="deskExtra">
-              <summary>成本与最新报价</summary>
-              {spot.status && <small>{spot.status}</small>}
-              {selected.trades.map((t) => (
-                <p key={t.code}>
-                  {cname(selected.portfolio, t.code)}　{px(t.price)} →{" "}
-                  <SpotPrice feed={spot} code={t.code} />
-                </p>
-              ))}
-            </details>
-          )}
-        </>
-      ) : (
-        <div className="logRows">
-          {entries.map((e, i) => (
-            <details className="record" key={i}>
-              <summary>
-                {e.day}　{selected && cname(selected.portfolio, e.code)}　
-                <b className={eventSide(e.kind)}>{eventLabel(e.kind)}</b>
-              </summary>
-              <p>
-                {reason(e.why)}　{px(e.price)} {e.qty ? "× " + e.qty : ""}
-              </p>
-            </details>
-          ))}
-          {(!selected || logState) && (
-            <p className="empty">{logState || "暂无买卖日志"}</p>
-          )}
-        </div>
-      )}
-    </>
+  const rows = selected ? [selected] : monitors;
+  const failed = rows.filter((m) => m.error).map((m) => m.portfolio);
+  const [mode, setMode] = useState<Mode>("gain");
+  const recent = recentSignals(rows);
+  const series = commonCloses(rows);
+  const date = series.at(-1)?.date;
+  const issue = rows.some(
+    (m) => m.error || !m.summary || m.summary.date !== date,
   );
   return (
-    <Desk
-      page="home"
-      revealRequest={signalRequest?.sequence}
-      context={
-        <>
-          监控 {monitors.length} 个组合　/　
-          <span className="buy">
-            今日买点 {today.filter((s) => s.event.kind === "买点成立").length}
-          </span>
-          　今日卖点 {today.filter((s) => s.event.kind === "卖点成立").length}
-        </>
-      }
-      inspector={inspector}
-    >
-      <PanelHead title="运行看板">
-        <small>仅显示已开启监控的组合</small>
-      </PanelHead>
-      <div className="monitorTable">
-        <Sheet
-          columns={[
-            "组合",
-            "状态",
-            "已运行",
-            "期末权益 / 元",
-            "累计收益 / 元",
-            "收益率",
-            "本轮走势",
-          ]}
+    <div className="overview-v2">
+      {rows.length === 1 && rows[0].error ? (
+        <RequestError
+          title={
+            rows[0].portfolio.name +
+            " · 收盘检查失败" +
+            (date ? "，数据截至 " + date : "")
+          }
+          error={rows[0].error}
         >
-          {monitors.map((m, i) => {
-            const p = m.portfolio,
-              profit = m.summary ? m.summary.value - p.capital : 0;
-            return (
-              <tr
-                key={p.id}
-                className={selected === m ? "sel" : ""}
-                tabIndex={selected === m ? 0 : -1}
-                aria-selected={selected === m}
-                onClick={() => select(p.id)}
-                onKeyDown={(e) => {
-                  if (["ArrowUp", "ArrowDown", "Enter", " "].includes(e.key)) {
-                    e.preventDefault();
-                    const n = Math.max(
-                      0,
-                      Math.min(
-                        monitors.length - 1,
-                        i +
-                          Number(e.key === "ArrowDown") -
-                          Number(e.key === "ArrowUp"),
-                      ),
-                    );
-                    select(monitors[n].portfolio.id);
-                    (
-                      e.currentTarget.parentElement as HTMLTableSectionElement
-                    ).rows[n].focus();
-                  }
-                }}
-              >
-                <td>{p.name}</td>
-                <td
-                  title={m.error ?? m.asof ?? "等待收盘"}
-                  className={!m.error && m.summary ? "healthyText" : undefined}
-                >
-                  {!m.error && m.summary && (
-                    <i aria-hidden="true" className="monitorDot" />
-                  )}
-                  {m.error ? "待核对" : m.summary ? "已启用" : "待收盘"}
-                </td>
-                <td>{m.days} 天</td>
-                <td>{m.summary ? money(m.summary.value) : "—"}</td>
-                <td className={color(profit)}>
-                  {m.summary ? signed(profit) : "—"}
-                </td>
-                <td className={color(profit)}>
-                  {m.summary && p.capital
-                    ? signed((profit / p.capital) * 100) + "%"
-                    : "—"}
-                </td>
-                <td>
-                  <Trace values={m.equity.map((d) => d.value)} />
-                </td>
-              </tr>
-            );
-          })}
-          {monitors.length > 0 && (
-            <tr className="total">
-              <td>合计</td>
-              <td>{monitors.length} 个组合</td>
-              <td>—</td>
-              <td>{complete ? money(value) : "—"}</td>
-              <td className={color(value - capital)}>
-                {complete ? signed(value - capital) : "—"}
-              </td>
-              <td className={color(value - capital)}>
-                {complete && capital
-                  ? signed((value / capital - 1) * 100) + "%"
-                  : "—"}
-              </td>
-              <td />
-            </tr>
-          )}
-        </Sheet>
-        {!monitors.length && (
-          <p className="empty">
-            {loaded ? "暂无开启监控的组合" : "正在读取组合…"}　
-            {loaded && <button onClick={library}>前往组合</button>}
-          </p>
-        )}
-      </div>
-      <MonitorEquity
-        key={selected?.portfolio.id + "/" + selected?.portfolio.started}
-        monitor={selected}
-        loaded={loaded}
-        disconnected={disconnected}
+          {retry(failed)}
+        </RequestError>
+      ) : (
+        issue && (
+          <Alert
+            variant="warning"
+            className="flex flex-wrap items-center justify-between gap-2"
+          >
+            <AlertTitle className="line-clamp-none wrap-anywhere">
+              {failed.length
+                ? failed.length +
+                  " 个组合收盘检查失败" +
+                  (date ? "，汇总截至 " + date : "")
+                : rows.length === 1
+                  ? "本轮尚未收盘"
+                  : date
+                    ? "部分组合待核对，汇总截至 " + date
+                    : "暂无共同收盘日，可单独查看组合"}
+            </AlertTitle>
+            {!!failed.length && retry(failed)}
+          </Alert>
+        )
+      )}
+      <SectionCards
+        series={series}
+        setMode={setMode}
+        rows={rows}
+        signals={recent}
+        onSignal={signal}
       />
-    </Desk>
+      <div className="desk-grid">
+        <PerformanceCard
+          title={selected?.portfolio.name ?? "全部组合"}
+          series={series}
+          mode={mode}
+          setMode={setMode}
+        />
+        <Distribution rows={rows} series={series} />
+        <Card className="desk-portfolio min-w-0 p-0 gap-0">
+          <CardHeader className="flex justify-between items-center px-5 py-3">
+            <CardTitle className="flex items-center gap-2">
+              组合表现<Badge variant="secondary">{rows.length}</Badge>
+            </CardTitle>
+            <CardAction>
+              <Button variant="ghost" size="sm" onClick={library}>
+                管理组合
+                <ArrowUpRight data-icon="inline-end" />
+              </Button>
+            </CardAction>
+          </CardHeader>
+          <CardContent className="p-0">
+            <FundTable
+              retry={retry}
+              rows={rows}
+              open={ledger}
+              select={select}
+              disconnected={disconnected}
+            />
+          </CardContent>
+        </Card>
+        <Card className="desk-stream min-w-0 p-0 gap-0">
+          <CardHeader className="flex justify-between items-center px-5 py-3">
+            <CardTitle>最新信号</CardTitle>
+            <CardAction>
+              <Button size="sm" variant="ghost" onClick={allSignals}>
+                全部信号
+                <ArrowUpRight data-icon="inline-end" />
+              </Button>
+            </CardAction>
+          </CardHeader>
+          <CardContent className="px-0">
+            <SignalItems signals={recent.slice(0, 4)} onSignal={signal} />
+          </CardContent>
+        </Card>
+      </div>
+    </div>
   );
 }

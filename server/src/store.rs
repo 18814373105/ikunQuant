@@ -1,12 +1,19 @@
-use crate::{market::QuoteSet, model::*};
-use anyhow::{ensure, Result};
+use crate::{
+    experiments,
+    market::QuoteSet,
+    model::*,
+    rounds,
+    signals::{self, StrategySignal},
+};
+use anyhow::{ensure, Context, Result};
 use chrono::NaiveDate;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::Serialize;
-use std::{path::Path, time::Duration};
+use std::{collections::BTreeMap, path::Path, time::Duration};
 pub fn db(path: &Path) -> Result<Connection> {
     let c = Connection::open(path)?;
     c.busy_timeout(Duration::from_secs(10))?;
+    c.pragma_update(None, "foreign_keys", true)?;
     Ok(c)
 }
 pub fn init(path: &Path) -> Result<()> {
@@ -48,6 +55,45 @@ pub fn init(path: &Path) -> Result<()> {
             PRAGMA user_version=1;",
         )?;
     }
+    if tx.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))? < 2 {
+        tx.execute_batch(
+            "UPDATE portfolios SET body=json_remove(body,'$.filters[0]')
+             WHERE json_array_length(body,'$.filters')=3;
+             UPDATE runs SET body=json_remove(body,'$.portfolio.filters[0]')
+             WHERE kind='monitor' AND json_array_length(body,'$.portfolio.filters')=3;
+             PRAGMA user_version=2;",
+        )?;
+    }
+    if tx.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))? < 3 {
+        // Old research runs belonged to portfolios. New experiments have independent identities.
+        tx.execute_batch(
+            "CREATE TABLE experiments (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                summary TEXT NOT NULL, body TEXT NOT NULL
+             );
+             DELETE FROM runs WHERE kind='research';
+             PRAGMA user_version=3;",
+        )?;
+    }
+    let version: i64 = tx.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+    if version < 5 {
+        if version == 4 {
+            // Existing reports are all reversals. Neither their bytes nor their indexes
+            // have to be recomputed to make strategy a filterable field.
+            tx.execute_batch(
+                "ALTER TABLE experiment_index ADD COLUMN strategy TEXT NOT NULL DEFAULT 'reversal'",
+            )?;
+        } else {
+            experiments::migrate_from_v3(&tx)?;
+        }
+    }
+    if version < 6 {
+        rounds::migrate_v6(&tx)?;
+    }
+    if version < 7 {
+        crate::studies::migrate_v7(&tx)?;
+        tx.pragma_update(None, "user_version", 7)?;
+    }
     tx.commit()?;
     Ok(())
 }
@@ -67,28 +113,9 @@ pub fn get(c: &Connection, id: i64) -> Result<Portfolio> {
         |r| r.get::<_, String>(0),
     )?)?)
 }
-pub fn save(c: &mut Connection, mut p: Portfolio, track: bool) -> Result<Portfolio> {
+pub fn save(c: &mut Connection, mut p: Portfolio, track: bool) -> Result<(Portfolio, bool)> {
     p.name = p.name.trim().to_owned();
-    ensure!(
-        !p.name.is_empty() && p.name.chars().count() <= 40,
-        "组合名称需为 1–40 个字符"
-    );
-    ensure!(
-        p.capital.is_finite() && p.cap.is_finite() && p.capital > 0. && p.cap > 0.,
-        "资金须为正数"
-    );
-    ensure!(
-        [1, 3, 5, 10].contains(&p.years) && [0, 2, 3, 5].contains(&p.giveback),
-        "参数无效"
-    );
-    ensure!(!p.members.is_empty(), "请添加成分");
-    let mut codes = std::collections::BTreeSet::new();
-    for m in &p.members {
-        ensure!(
-            clean_code(&m.code) && !m.name.trim().is_empty() && codes.insert(&m.code),
-            "无效或重复的成分"
-        )
-    }
+    p.validate()?;
     let tx = c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     let current = list(&tx)?;
     ensure!(
@@ -107,25 +134,29 @@ pub fn save(c: &mut Connection, mut p: Portfolio, track: bool) -> Result<Portfol
             .map(|m| m.joined.clone())
             .unwrap_or_else(|| stamp.date_naive().to_string());
     }
-    if let Some(prev) = old {
-        if prev.started.is_some() && track {
-            ensure!(
-                prev.capital == p.capital
-                    && prev.cap == p.cap
-                    && prev.filters == p.filters
-                    && prev.giveback == p.giveback
-                    && serde_json::to_string(&prev.members)? == serde_json::to_string(&p.members)?,
-                "请先切换为研究中，再修改本轮资金、成分或策略"
-            );
+    if let Some(prev) = old.filter(|v| v.started.is_some()) {
+        ensure!(
+            prev.name == p.name
+                && prev.capital == p.capital
+                && prev.years == p.years
+                && prev.strategy == p.strategy
+                && prev.members == p.members,
+            "请先停止监控，再修改组合"
+        );
+        if track {
+            return Ok((prev.clone(), false));
         }
     }
-    p.started = if track {
-        Some(
-            old.and_then(|v| v.started.clone())
-                .unwrap_or_else(|| stamp.to_rfc3339()),
-        )
-    } else {
+    // Only the service assigns round IDs, timestamps and revisions.
+    p.started = track.then(|| stamp.to_rfc3339());
+    p.ended = if track {
         None
+    } else if let Some(round) = old.and_then(|v| v.started.as_deref()) {
+        let ended = stamp.to_rfc3339();
+        rounds::stop(&tx, p.id, round, &ended)?;
+        Some(ended)
+    } else {
+        old.and_then(|v| v.ended.clone())
     };
     if p.id == 0 {
         tx.execute("INSERT INTO portfolios(body) VALUES('')", [])?;
@@ -136,11 +167,15 @@ pub fn save(c: &mut Connection, mut p: Portfolio, track: bool) -> Result<Portfol
         "UPDATE portfolios SET body=?2 WHERE id=?1",
         params![p.id, serde_json::to_string(&p)?],
     )?;
+    if let Some(round) = p.started.as_deref() {
+        rounds::start(&tx, &p, round)?;
+    }
     tx.commit()?;
-    Ok(p)
+    Ok((p, track))
 }
 pub fn delete_portfolio(c: &mut Connection, id: i64, revision: i64) -> Result<()> {
     let tx = c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    ensure!(get(&tx, id)?.started.is_none(), "请先停止监控，再删除组合");
     let removed = tx.execute(
         "DELETE FROM portfolios WHERE id=? AND json_extract(body,'$.revision')=?",
         params![id, revision],
@@ -172,58 +207,73 @@ pub fn cache_put(c: &Connection, q: &QuoteSet, previous: Option<&QuoteSet>) -> R
     Ok(())
 }
 
-pub fn latest(c: &Connection, id: i64, kind: &str, round: &str) -> Result<Option<Report>> {
-    let body:Option<String>=c.query_row("SELECT body FROM runs WHERE portfolio=? AND kind=? AND round=? ORDER BY id DESC LIMIT 1",params![id,kind,round],|r|r.get(0)).optional()?;
+pub fn latest_monitor(c: &Connection, id: i64, round: &str) -> Result<Option<Report<Portfolio>>> {
+    let body:Option<String>=c.query_row("SELECT body FROM runs WHERE portfolio=? AND kind='monitor' AND round=? ORDER BY id DESC LIMIT 1",params![id,round],|r|r.get(0)).optional()?;
     Ok(body.map(|v| serde_json::from_str(&v)).transpose()?)
 }
-pub fn commit(c: &mut Connection, r: &Report) -> Result<Vec<Event>> {
+const ACTIVATION_ERROR: &str = "启用时同步信号失败：";
+pub fn commit_monitor(
+    c: &mut Connection,
+    report: &Report<Portfolio>,
+) -> Result<Vec<StrategySignal>> {
     let tx = c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-    let p = &r.portfolio;
+    let p = &report.portfolio;
+    let r = &report.replay;
     let current = get(&tx, p.id)?;
     ensure!(current.revision == p.revision, "计算期间设置已更改，请重试");
-    let round = if r.kind == "monitor" {
-        p.started.as_deref().unwrap_or("")
-    } else {
-        ""
-    };
-    let body = serde_json::to_string(r)?;
-    let mut fresh = vec![];
-    if r.kind == "monitor" {
-        ensure!(
-            current.started.as_deref() == Some(round) && !round.is_empty(),
-            "本轮监控已经结束"
-        );
-        for e in &r.events {
-            let inserted = tx.execute(
-                "INSERT OR IGNORE INTO journal VALUES(?,?,?,?,?,?)",
-                params![
-                    p.id,
-                    round,
-                    e.day,
-                    e.code,
-                    e.kind,
-                    serde_json::to_string(e)?
-                ],
-            )?;
-            if inserted > 0
-                && e.day == now().date_naive().to_string()
-                && e.day == r.asof
-                && e.kind.ends_with("点成立")
-            {
-                crate::mail::enqueue(&tx, p, round, e)?;
-                fresh.push(e.clone())
-            }
-        }
-        // Keep only the latest holdings snapshot per monitoring round. The event ledger is append-only.
+    let round = p.started.as_deref().context("组合未启动监控")?;
+    ensure!(
+        current.started.as_deref() == Some(round) && !round.is_empty(),
+        "本轮监控已经结束"
+    );
+    ensure!(r.kind == "monitor", "仅可提交正式监控结果");
+    ensure!(
         tx.execute(
-            "DELETE FROM runs WHERE portfolio=? AND kind='monitor' AND round=?",
-            params![p.id, round],
+            "UPDATE monitor_rounds SET asof=?1 WHERE portfolio=?2 AND round=?3
+         AND ended IS NULL AND (asof IS NULL OR asof<=?1)",
+            params![r.asof, p.id, round]
+        )? == 1,
+        "监控轮次已结束或已有更新的结果"
+    );
+    let plans = r.balance.as_ref().map_or(&[][..], |b| b.plans.as_slice());
+    let signals = signals::build(p, round, &r.events, &r.skipped, plans);
+    for e in r.events.iter().chain(
+        signals
+            .iter()
+            .filter(|s| s.plan.is_some())
+            .flat_map(|s| &s.fills),
+    ) {
+        tx.execute(
+            "INSERT OR IGNORE INTO journal VALUES(?,?,?,?,?,?)",
+            params![
+                p.id,
+                round,
+                e.day,
+                e.code,
+                e.kind,
+                serde_json::to_string(e)?
+            ],
         )?;
     }
+    let today = now().date_naive();
+    let notify = (r.asof == today.to_string()).then_some(r.asof.as_str());
+    let fresh = signals::persist(&tx, p, signals, notify)?;
+    // Replace holdings only after every signal, fill and reminder was accepted.
     tx.execute(
-        "INSERT INTO runs(portfolio,kind,round,body) VALUES(?,?,?,?)",
-        params![p.id, r.kind, round, body],
+        "DELETE FROM runs WHERE portfolio=? AND kind='monitor' AND round=?",
+        params![p.id, round],
     )?;
+    tx.execute(
+        "INSERT INTO runs(portfolio,kind,round,body) VALUES(?,'monitor',?,?)",
+        params![p.id, round, serde_json::to_string(report)?],
+    )?;
+    // The first snapshot resolves an activation failure even on a weekend.
+    // An older snapshot must never resolve a later scheduled close failure.
+    tx.execute(
+        "DELETE FROM checks WHERE portfolio=?1 AND round=?2 AND body LIKE ?3",
+        params![p.id, round, format!("{ACTIVATION_ERROR}%")],
+    )?;
+    check_status(&tx, p, today.min(r.asof.parse()?), "")?;
     tx.commit()?;
     Ok(fresh)
 }
@@ -234,11 +284,14 @@ pub struct MonitorView {
     pub equity: Vec<Point>,
     pub asof: Option<String>,
     pub trades: Vec<Trade>,
-    pub events: Vec<Event>,
+    pub signals: Vec<StrategySignal>,
+    pub weights: Option<BTreeMap<String, f64>>,
     pub error: Option<String>,
     pub days: i64,
 }
 pub fn dashboard(c: &Connection) -> Result<Vec<MonitorView>> {
+    let tx = c.unchecked_transaction()?;
+    let c = &*tx;
     let stamp = now();
     let cutoff = crate::service::close_cutoff(stamp).to_string();
     let calendar = cache(c, "sh000001")?;
@@ -250,21 +303,14 @@ pub fn dashboard(c: &Connection) -> Result<Vec<MonitorView>> {
         .map(|bar| &bar.date)
         .collect();
     let session_dates = serde_json::to_string(&sessions)?;
-    let mut recent = c.prepare(
-        "SELECT body FROM journal
-         WHERE portfolio=?1 AND round=?2 AND day IN (SELECT value FROM json_each(?3))
-           AND kind IN ('买点成立','卖点成立')
-         ORDER BY day DESC,code,kind",
-    )?;
     let mut result = vec![];
     for p in list(c)?.into_iter().filter(|p| p.started.is_some()) {
         let round = p.started.as_ref().unwrap();
-        let r = latest(c, p.id, "monitor", round)?;
-        let today = stamp.date_naive();
+        let r = latest_monitor(c, p.id, round)?.map(|v| v.replay);
         let error = c
             .query_row(
-                "SELECT body FROM checks WHERE portfolio=? AND round=? AND day=?",
-                params![p.id, round, today.to_string()],
+                "SELECT body FROM checks WHERE portfolio=? AND round=? ORDER BY day DESC LIMIT 1",
+                params![p.id, round],
                 |r| r.get::<_, String>(0),
             )
             .optional()?
@@ -272,12 +318,10 @@ pub fn dashboard(c: &Connection) -> Result<Vec<MonitorView>> {
         let days = chrono::DateTime::parse_from_rfc3339(round)
             .map(|t| (now() - t).num_days().max(0))
             .unwrap_or(0);
-        let events = recent
-            .query_map(params![p.id, round, session_dates], |row| {
-                row.get::<_, String>(0)
-            })?
-            .map(|row| Ok(serde_json::from_str(&row?)?))
-            .collect::<Result<Vec<Event>>>()?;
+        let signals = signals::list(c, Some(p.id), Some(round), None, Some(&session_dates))?;
+        let weights = r
+            .as_ref()
+            .and_then(|r| r.balance.as_ref()?.weights.last().cloned());
         result.push(MonitorView {
             portfolio: p,
             days,
@@ -293,25 +337,47 @@ pub fn dashboard(c: &Connection) -> Result<Vec<MonitorView>> {
                         .collect()
                 })
                 .unwrap_or_default(),
-            events,
+            signals,
+            weights,
             asof: r.as_ref().map(|r| r.asof.clone()),
             equity: r.map(|r| r.equity).unwrap_or_default(),
         })
     }
     Ok(result)
 }
+pub fn activation_failed(c: &Connection, p: &Portfolio, message: &str) -> Result<()> {
+    // Either worker may finish first. Never replace an existing close check
+    // (even a failure) or attach an activation error to a committed round.
+    c.execute(
+        "INSERT INTO checks(portfolio,round,day,body)
+         SELECT portfolio,round,?3,?4 FROM monitor_rounds
+         WHERE portfolio=?1 AND round=?2 AND ended IS NULL AND asof IS NULL
+         ON CONFLICT(portfolio,round,day) DO NOTHING",
+        params![
+            p.id,
+            p.started,
+            now().date_naive().to_string(),
+            format!("{ACTIVATION_ERROR}{message}")
+        ],
+    )?;
+    Ok(())
+}
 pub fn check_status(c: &Connection, p: &Portfolio, day: NaiveDate, message: &str) -> Result<()> {
     c.execute(
-        "INSERT OR REPLACE INTO checks SELECT ?1,?2,?3,?4 FROM portfolios WHERE id=?1 AND json_extract(body,'$.revision')=?5",
+        "INSERT OR REPLACE INTO checks SELECT ?1,?2,?3,?4
+         FROM monitor_rounds r JOIN portfolios p ON p.id=r.portfolio
+         WHERE p.id=?1 AND r.round=?2 AND r.ended IS NULL AND json_extract(p.body,'$.revision')=?5
+           AND (?4='' OR r.asof IS NOT ?3)",
         params![p.id, p.started, day.to_string(), message, p.revision],
     )?;
     Ok(())
 }
-pub fn journal(c: &Connection, id: i64) -> Result<Vec<Event>> {
-    let mut stmt =
-        c.prepare("SELECT body FROM journal WHERE portfolio=? ORDER BY day DESC,rowid DESC")?;
+pub fn journal(c: &Connection, id: i64, round: &str) -> Result<Vec<Event>> {
+    let mut stmt = c.prepare(
+        "SELECT body FROM journal WHERE portfolio=? AND round=? ORDER BY day DESC,rowid DESC",
+    )?;
     let rows = stmt
-        .query_map([id], |r| r.get::<_, String>(0))?
+        .query_map(params![id, round], |r| r.get::<_, String>(0))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     rows.iter().map(|s| Ok(serde_json::from_str(s)?)).collect()
 }
@@ -328,6 +394,51 @@ mod persistence_tests {
             low: l,
             volume: 100.,
         }
+    }
+    #[test]
+    fn v3_migration_only_retires_old_research() -> Result<()> {
+        let path = std::env::temp_dir().join(format!("experiment-v3-{}.db", std::process::id()));
+        init(&path)?;
+        let c = db(&path)?;
+        rounds::undo_v6_fixture(&c)?;
+        let original = serde_json::to_value(list(&c)?)?;
+        c.execute_batch("
+            DROP TABLE experiment_index;
+            DROP TABLE experiments;
+            PRAGMA user_version=2;
+            INSERT INTO runs(portfolio,kind,round,body) VALUES(1,'research','','old-research'),(1,'monitor','','monitor-snapshot');
+            INSERT INTO journal VALUES(1,'','d','s','k','journal-event');
+            INSERT INTO checks VALUES(1,'','d','checks-note');
+            INSERT INTO quotes VALUES('s','quotes-history');
+            INSERT INTO mail_outbox(portfolio,round,day,code,kind,subject,body) VALUES(1,'','d','s','k','subject','mail_outbox-message');")?;
+        drop(c);
+        init(&path)?;
+        init(&path)?;
+        let c = db(&path)?;
+        assert_eq!(
+            c.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))?,
+            7
+        );
+        assert_eq!(serde_json::to_value(list(&c)?)?, original);
+        assert_eq!(
+            c.query_row("SELECT COUNT(*) FROM runs", [], |r| r.get::<_, i64>(0))?,
+            1
+        );
+        assert_eq!(
+            c.query_row("SELECT body FROM runs WHERE kind='monitor'", [], |r| r
+                .get::<_, String>(
+                0
+            ))?,
+            "monitor-snapshot"
+        );
+        for table in ["journal", "checks", "quotes", "mail_outbox"] {
+            let body: String =
+                c.query_row(&format!("SELECT body FROM {table}"), [], |r| r.get(0))?;
+            assert!(body.starts_with(table));
+        }
+        drop(c);
+        std::fs::remove_file(path)?;
+        Ok(())
     }
     #[test]
     fn deletion_cleans_only_selected_data_and_survives_restart() {
@@ -348,7 +459,7 @@ mod persistence_tests {
         assert_eq!(list(&c).unwrap().len(), 2);
         for p in &seeds[..2] {
             c.execute(
-                "INSERT INTO runs(portfolio,kind,round,body) VALUES(?,'research','','{}')",
+                "INSERT INTO runs(portfolio,kind,round,body) VALUES(?,'monitor','r','{}')",
                 [p.id],
             )
             .unwrap();
@@ -383,7 +494,7 @@ mod persistence_tests {
         assert!(list(&c).unwrap().is_empty());
         let mut new = p.clone();
         new.id = 0;
-        assert!(save(&mut c, new, false).unwrap().id > p.id);
+        assert!(save(&mut c, new, false).unwrap().0.id > p.id);
         drop(c);
         std::fs::remove_file(path).unwrap();
     }
@@ -393,8 +504,9 @@ mod persistence_tests {
         init(&path).unwrap();
         let mut c = db(&path).unwrap();
         let p = get(&c, 1).unwrap();
-        let p = save(&mut c, p, true).unwrap();
+        let p = save(&mut c, p, true).unwrap().0;
         let round = p.started.as_deref().unwrap();
+        rounds::start(&c, &p, "old").unwrap();
         let days = [
             "2025-09-25",
             "2025-09-26",
@@ -428,27 +540,18 @@ mod persistence_tests {
                 qty: 0,
                 why: String::new(),
             };
-            c.execute(
-                "INSERT INTO journal VALUES(?,?,?,?,?,?)",
-                params![
-                    p.id,
-                    run,
-                    day,
-                    event.code,
-                    kind,
-                    serde_json::to_string(&event).unwrap()
-                ],
-            )
-            .unwrap();
+            let tx = c.transaction().unwrap();
+            signals::persist(&tx, &p, signals::build(&p, run, &[event], &[], &[]), None).unwrap();
+            tx.commit().unwrap();
         }
         let views = dashboard(&c).unwrap();
         let view = views.iter().find(|m| m.portfolio.id == p.id).unwrap();
         assert_eq!(
-            view.events
+            view.signals
                 .iter()
                 .map(|e| (&e.day[..], &e.kind[..]))
                 .collect::<Vec<_>>(),
-            [(days[4], "买点成立"), (days[1], "卖点成立")]
+            [(days[4], "buy"), (days[1], "sell")]
         );
         drop(c);
         std::fs::remove_file(path).unwrap();
@@ -462,8 +565,11 @@ mod persistence_tests {
         let mut c = db(&path).unwrap();
         let mut p = get(&c, 1).unwrap();
         p.members.truncate(1);
-        p.filters = [false; 3];
-        p = save(&mut c, p, true).unwrap();
+        let Strategy::Reversal { filters, .. } = &mut p.strategy else {
+            unreachable!()
+        };
+        *filters = [false; 2];
+        p = save(&mut c, p, true).unwrap().0;
         let dates: Vec<_> = (0..5)
             .rev()
             .map(|i| (now().date_naive() - chrono::Days::new(i)).to_string())
@@ -478,45 +584,110 @@ mod persistence_tests {
             bar(&dates[4], 10.4, 9.5, 10.5, 9.4),
         ];
         let data = History::from([(p.members[0].code.clone(), b.clone())]);
-        let r = engine::replay(p.clone(), data.clone(), &b, &dates[0], true).unwrap();
+        let ResearchDraft::Reversal(mut draft) = ResearchDraft::from(&p) else {
+            unreachable!()
+        };
+        let r = engine::replay(
+            &draft,
+            data.clone(),
+            &b,
+            &dates[0],
+            Some(&p.members),
+            &Default::default(),
+        )
+        .unwrap();
         assert_eq!(r.trades.len(), 1);
         assert_eq!(r.trades[0].reason, "ANCHOR");
-        let fresh = commit(&mut c, &r).unwrap();
+        assert!(r.trades[0].sold.is_none());
+        assert_eq!(r.trades[0].exit_signal.as_ref(), Some(&b[4]));
+        let r = Report {
+            portfolio: p.clone(),
+            replay: r,
+        };
+        let fresh = commit_monitor(&mut c, &r).unwrap();
         assert_eq!(fresh.len(), 1);
-        assert!(commit(&mut c, &r).unwrap().is_empty());
-        assert_eq!(journal(&c, p.id).unwrap().len(), 4);
+        assert!(commit_monitor(&mut c, &r).unwrap().is_empty());
+        assert_eq!(
+            journal(&c, p.id, p.started.as_deref().unwrap())
+                .unwrap()
+                .len(),
+            3
+        );
         let mut wrong = r.clone();
         wrong.portfolio.revision += 1;
-        assert!(commit(&mut c, &wrong).is_err());
+        assert!(commit_monitor(&mut c, &wrong).is_err());
         assert_eq!(
-            latest(&c, p.id, "monitor", p.started.as_ref().unwrap())
+            latest_monitor(&c, p.id, p.started.as_ref().unwrap())
                 .unwrap()
                 .unwrap()
+                .replay
                 .asof,
-            r.asof
+            r.replay.asof
         );
-        assert!(latest(&c, p.id, "research", "").unwrap().is_none());
+        assert_eq!(
+            c.query_row("SELECT count(*) FROM experiments", [], |row| row
+                .get::<_, i64>(0))
+                .unwrap(),
+            0
+        );
 
         // With a flat index the same entry fails the experimental G6 filter.
-        let mut experiment = p.clone();
-        experiment.filters[2] = true;
+        draft.filters[1] = true;
         let mut index = b.clone();
         for bar in &mut index {
             bar.close = 10.;
         }
-        let report = engine::replay(experiment, data, &index, &dates[0], false).unwrap();
+        let mut report = engine::replay(
+            &draft,
+            data,
+            &index,
+            &dates[0],
+            None,
+            &dates.iter().map(|d| (d.clone(), false)).collect(),
+        )
+        .unwrap();
         assert!(report.trades.is_empty());
         assert!(report.skipped.iter().any(|e| e.kind == "G6"));
-        assert!(commit(&mut c, &report).unwrap().is_empty());
-        let stored = latest(&c, p.id, "research", "").unwrap().unwrap();
-        assert_eq!(stored.portfolio.filters, [false, false, true]);
-        assert_eq!(get(&c, p.id).unwrap().filters, [false; 3]);
-        let monitor = latest(&c, p.id, "monitor", p.started.as_ref().unwrap())
+        report.basis = Some(ResearchBasis {
+            version: EXPERIMENT_VERSION,
+            warmup_start: dates[0].clone(),
+            start: dates[0].clone(),
+            benchmark: index
+                .iter()
+                .map(|bar| (bar.date.clone(), bar.close))
+                .collect(),
+        });
+        let id = experiments::save(
+            &c,
+            &Report {
+                portfolio: ResearchDraft::Reversal(draft),
+                replay: report,
+            },
+        )
+        .unwrap();
+        let stored = experiments::get(&c, id).unwrap().report;
+        assert!(
+            matches!(stored.portfolio, ResearchDraft::Reversal(p) if p.filters == [false,true])
+        );
+        assert_eq!(get(&c, p.id).unwrap().strategy, p.strategy);
+        let monitor = latest_monitor(&c, p.id, p.started.as_ref().unwrap())
             .unwrap()
             .unwrap();
-        assert_eq!(monitor.portfolio.filters, [false; 3]);
-        assert_eq!(monitor.trades.len(), 1);
-        assert_eq!(journal(&c, p.id).unwrap().len(), 4);
+        assert_eq!(monitor.portfolio.strategy, p.strategy);
+        assert_eq!(monitor.replay.trades.len(), 1);
+        assert_eq!(
+            journal(&c, p.id, p.started.as_deref().unwrap())
+                .unwrap()
+                .len(),
+            3
+        );
+        assert!(delete_portfolio(&mut c, p.id, p.revision).is_err());
+        let (p, _) = save(&mut c, p, false).unwrap();
+        delete_portfolio(&mut c, p.id, p.revision).unwrap();
+        assert!(matches!(
+            experiments::get(&c, id).unwrap().report.portfolio,
+            ResearchDraft::Reversal(p) if p.filters == [false,true]
+        ));
         drop(c);
         let _ = std::fs::remove_file(path);
     }

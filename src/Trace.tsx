@@ -1,28 +1,38 @@
+import { Line, LineChart, YAxis } from "recharts";
+import { ChartContainer } from "@/components/ui/chart";
+
 export function Trace({ values }: { values: number[] }) {
   if (!values.length) return <>—</>;
-  const min = Math.min(...values),
-    range = Math.max(...values) - min;
-  const coords = values.map((v, i) => [
-    values.length === 1 ? 42 : 2 + (80 * i) / (values.length - 1),
-    range ? 20 - (16 * (v - min)) / range : 12,
-  ]);
+  const color =
+    values.at(-1) === values[0]
+      ? "var(--muted-foreground)"
+      : values.at(-1)! > values[0]
+        ? "var(--positive)"
+        : "var(--negative)";
   return (
-    <svg
-      className={"trace " + (values.at(-1)! >= values[0] ? "gain" : "loss")}
-      viewBox="0 0 84 24"
+    <ChartContainer
       aria-hidden="true"
+      className="ml-auto aspect-auto h-6 w-20 shrink-0"
+      config={{ value: { color } }}
+      fixedSize={{ width: 80, height: 24 }}
     >
-      <path d="M0 20H84" stroke="#383c40" strokeDasharray="2 3" />
-      {coords.length === 1 ? (
-        <circle cx="42" cy="12" r="2" fill="currentColor" />
-      ) : (
-        <polyline
-          points={coords.map((p) => p.join(",")).join(" ")}
-          stroke="currentColor"
-          strokeWidth="1.5"
-          fill="none"
+      <LineChart
+        accessibilityLayer={false}
+        data={values.map((value) => ({ value }))}
+        margin={{ top: 3, right: 3, bottom: 3, left: 3 }}
+      >
+        <YAxis hide domain={["dataMin", "dataMax"]} />
+        <Line
+          dataKey="value"
+          stroke="var(--color-value)"
+          strokeWidth={1.6}
+          isAnimationActive={false}
+          dot={
+            values.length === 1 ? { r: 2, fill: "var(--color-value)" } : false
+          }
+          activeDot={false}
         />
-      )}
-    </svg>
+      </LineChart>
+    </ChartContainer>
   );
 }

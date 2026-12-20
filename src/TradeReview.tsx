@@ -1,10 +1,27 @@
+import { cn } from "cn";
+import { ArrowUpRight, ChevronLeft, ChevronRight } from "lucide-react";
+import { Badge } from "@/components/ui/badge";
+import { ButtonGroup, ButtonGroupText } from "@/components/ui/button-group";
+import { CardContent, CardDescription, CardTitle } from "@/components/ui/card";
+import { Empty, EmptyDescription, EmptyHeader } from "@/components/ui/empty";
+import { Separator } from "@/components/ui/separator";
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from "@/components/ui/tooltip";
+import { CandleControls } from "./CandleReadout";
+import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
+import { TableRow, TableCell } from "@/components/ui/table";
+import { Button } from "@/components/ui/button";
 import { returnPct, type TradeColumn, type TradeSort } from "./tradeSort";
-import { useCallback, useLayoutEffect, useRef, useState } from "react";
+import { useMemo, useLayoutEffect, useRef, useState } from "react";
+import { average } from "./candleExtremes";
 import { tradeEvidence } from "./tradeEvidence";
 import { PricePlot, type Evidence } from "./PricePlot";
 import {
+  type Bar,
   type Report,
-  type Portfolio,
   type Trade,
   cname,
   color,
@@ -23,13 +40,15 @@ function scaleRange(
   to: number,
 ) {
   const count = Math.min(total, Math.max(12, range.count * scale));
-  const start = Math.max(0, Math.min(total - count, range.start + from * range.count - to * count));
+  const start = Math.max(
+    0,
+    Math.min(total - count, range.start + from * range.count - to * count),
+  );
   return { start, count };
 }
 
 export function TradeReview({
   r,
-  portfolio,
   code,
   trades,
   index,
@@ -38,8 +57,7 @@ export function TradeReview({
   sortBy,
   openHistory,
 }: {
-  r: Report | null;
-  portfolio: Portfolio;
+  r: Report;
   code: string;
   trades: Trade[];
   index: number;
@@ -48,12 +66,191 @@ export function TradeReview({
   sort: TradeSort;
   sortBy: (column: TradeColumn) => void;
 }) {
+  const { portfolio } = r;
   const t = trades[index],
-    bars = r?.bars[code] ?? [],
-    name = code ? cname(portfolio, code) : "个股行情",
-    last = bars.length - 1;
+    bars = r.bars[code] ?? [],
+    name = code ? cname(portfolio, code) : "个股行情";
+  const panel = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const box = panel.current,
+      row = box?.querySelector("tr[data-state=selected]");
+    if (!box || !row) return;
+    const a = box.getBoundingClientRect(),
+      b = row.getBoundingClientRect(),
+      head = box.querySelector("thead")?.clientHeight ?? 0;
+    if (b.bottom > a.bottom) box.scrollTop += b.bottom - a.bottom;
+    else if (b.top < a.top + head) box.scrollTop -= a.top + head - b.top;
+  }, [t, index]);
+  const sortable = (label: TradeColumn) => ({
+    label,
+    direction:
+      sort.column === label
+        ? sort.ascending
+          ? ("ascending" as const)
+          : ("descending" as const)
+        : undefined,
+    sort: () => sortBy(label),
+  });
+  return (
+    <>
+      <PanelHead title={[name, code].filter(Boolean).join("　")}>
+        <Button
+          variant="outline"
+          size="sm"
+          id="openStockHistory"
+          disabled={!code}
+          onClick={openHistory}
+        >
+          完整 K 线 <ArrowUpRight data-icon="inline-end" />
+        </Button>
+      </PanelHead>
+      {t && (
+        <CardContent className="tradeStrip flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-baseline gap-2">
+            <CardDescription>
+              {t.sold ? "已实现盈亏" : "期末浮盈亏"} / 元
+            </CardDescription>
+            <strong className={cn("text-lg tabular-nums", color(pnl(t)))}>
+              {signed(pnl(t))}
+            </strong>
+          </div>
+          <ButtonGroup className="tradeNav" aria-label="切换复盘交易">
+            <Button
+              variant="outline"
+              disabled={index === 0}
+              data-move="prev"
+              onClick={() => choose(index - 1)}
+            >
+              <ChevronLeft data-icon="inline-start" />
+              上一笔
+            </Button>
+            <ButtonGroupText>
+              {index + 1} / {trades.length}
+            </ButtonGroupText>
+            <Button
+              variant="outline"
+              disabled={index === trades.length - 1}
+              data-move="next"
+              onClick={() => choose(index + 1)}
+            >
+              下一笔
+              <ChevronRight data-icon="inline-end" />
+            </Button>
+          </ButtonGroup>
+        </CardContent>
+      )}
+      <Separator />
+      <TradeCanvas
+        key={t?.bought}
+        name={name}
+        bars={bars}
+        t={t}
+        giveback={portfolio.giveback}
+      />
+      <Separator />
+      <PanelHead title="回测成交">
+        <Badge variant="secondary">{trades.length} 笔</Badge>
+      </PanelHead>
+      <CardContent>
+        <div
+          className="fillsSheet max-h-96 overflow-auto [&>[data-slot=table-container]]:overflow-visible @max-2xl:[&_tr>:nth-child(2)]:hidden @max-2xl:[&_tr>:nth-child(4)]:hidden"
+          ref={panel}
+        >
+          {trades.length ? (
+            <Sheet
+              label="回测成交"
+              columns={[
+                sortable("买入日期"),
+                "买入价",
+                sortable("卖出日期"),
+                "卖出价",
+                "数量",
+                sortable("盈亏 / 元"),
+                sortable("收益率"),
+              ]}
+            >
+              {trades.map((x, i) => {
+                const profit = pnl(x);
+                return (
+                  <TableRow
+                    key={x.bought}
+                    data-state={i === index ? "selected" : undefined}
+                  >
+                    <TableCell>
+                      <Button
+                        variant="link"
+                        size="sm"
+                        aria-current={i === index ? "true" : undefined}
+                        aria-label={`复盘 ${x.bought} 买入的交易`}
+                        onClick={() => choose(i)}
+                      >
+                        {x.bought}
+                      </Button>
+                      <div className="text-muted-foreground @2xl:hidden">
+                        买入价 {px(x.price)}
+                      </div>
+                    </TableCell>
+                    <TableCell>{px(x.price)}</TableCell>
+                    <TableCell>
+                      {x.sold ?? (
+                        <Badge
+                          variant={x.exit_signal ? "warning" : "secondary"}
+                        >
+                          {x.exit_signal ? "待开盘卖出" : "持仓中"}
+                        </Badge>
+                      )}
+                      {x.sold && (
+                        <div className="text-muted-foreground @2xl:hidden">
+                          卖出价 {px(x.exit)}
+                        </div>
+                      )}
+                    </TableCell>
+                    <TableCell>{x.sold ? px(x.exit) : "—"}</TableCell>
+                    <TableCell>{x.qty}</TableCell>
+                    <TableCell className={color(profit)}>
+                      {signed(profit)}
+                    </TableCell>
+                    <TableCell className={color(profit)}>
+                      <Tooltip>
+                        <TooltipTrigger asChild>
+                          <span>{signed(returnPct(x))}%</span>
+                        </TooltipTrigger>
+                        <TooltipContent>
+                          {x.sold ? "已实现收益率" : "期末浮动收益率"}
+                        </TooltipContent>
+                      </Tooltip>
+                    </TableCell>
+                  </TableRow>
+                );
+              })}
+            </Sheet>
+          ) : (
+            <Empty>
+              <EmptyHeader>
+                <EmptyDescription>该标的暂无成交记录</EmptyDescription>
+              </EmptyHeader>
+            </Empty>
+          )}
+        </div>
+      </CardContent>
+    </>
+  );
+}
+
+function TradeCanvas({
+  name,
+  bars,
+  t,
+  giveback,
+}: {
+  name: string;
+  bars: Bar[];
+  t?: Trade;
+  giveback: number;
+}) {
+  const last = bars.length - 1;
   const { steps, levels } = t
-    ? tradeEvidence(t, portfolio.giveback)
+    ? tradeEvidence(t, giveback)
     : { steps: [], levels: [] };
   const fullEnd = t?.sold
     ? Math.min(last, bars.findIndex((b) => b.date >= t.sold!) + 3)
@@ -71,18 +268,16 @@ export function TradeReview({
     );
     return { start: Math.max(0, fullEnd - count + 1), count };
   };
-  const [range, setRange] = useState(() => scaleRange(whole(), bars.length, zoomOutStep ** 4, 0.5, 0.5)),
+  const [range, setRange] = useState(() =>
+      scaleRange(whole(), bars.length, zoomOutStep ** 4, 0.5, 0.5),
+    ),
     [stage, setStage] = useState<string | null>(null);
-  const panel = useRef<HTMLDivElement>(null);
   const step = steps.find((s) => s.id === stage) ?? steps.at(-1);
   const count = Math.round(range.count);
   const start = Math.min(bars.length - count, Math.round(range.start));
-  const changeView = useCallback(
-    (scale: number, from: number, to: number) => {
-      setRange((old) => scaleRange(old, bars.length, scale, from, to));
-    },
-    [bars.length],
-  );
+  const ma20 = useMemo(() => average(bars, 20), [bars]);
+  const changeView = (scale: number, from: number, to: number) =>
+    setRange((old) => scaleRange(old, bars.length, scale, from, to));
   const pan = (offset: number) => changeView(1, offset / range.count, 0);
   const focusStage = (n: Evidence) => {
     setStage(n.id);
@@ -96,211 +291,76 @@ export function TradeReview({
         ),
       }));
   };
-  useLayoutEffect(() => {
-    const box = panel.current,
-      row = box?.querySelector("tr.sel");
-    if (!box || !row) return;
-    const a = box.getBoundingClientRect(),
-      b = row.getBoundingClientRect(),
-      head = box.querySelector("thead")?.clientHeight ?? 0;
-    if (b.bottom > a.bottom) box.scrollTop += b.bottom - a.bottom;
-    else if (b.top < a.top + head) box.scrollTop -= a.top + head - b.top;
-  }, [t, index]);
-  const moveTrade = (next: number, target: "prev" | "next" | "row") => {
-    choose(next);
-    requestAnimationFrame(() => {
-      const node =
-        document.querySelector<HTMLElement>(
-          `.tradeNav [data-move="${target}"]:not(:disabled)`,
-        ) ?? document.querySelector<HTMLElement>(".fillsSheet tr.sel");
-      node?.focus({ preventScroll: true });
-    });
-  };
-  const sortable = (label: TradeColumn) => ({
-    label,
-    direction:
-      sort.column === label
-        ? sort.ascending
-          ? ("ascending" as const)
-          : ("descending" as const)
-        : undefined,
-    sort: () => sortBy(label),
-  });
   const reset = () => {
     setRange(whole());
     setStage(null);
   };
   return (
-    <>
-      <PanelHead title={[name, code].filter(Boolean).join("　")}>
-        <button id="openStockHistory" disabled={!code || !r} onClick={openHistory}>完整 K 线 ↗</button>
-      </PanelHead>
-      <div className="tradeStrip">
-        <div className="fillResult">
-          <small>
-            本笔{t ? (t.sold ? "已实现盈亏" : "期末浮动盈亏") : "盈亏"} / 元
-          </small>
-          <b className={t ? color(pnl(t)) : ""}>{t ? signed(pnl(t)) : "—"}</b>
-        </div>
-        <div className="tradeNav">
-          <button
-            disabled={!t || index === 0}
-            data-move="prev"
-            onClick={() => moveTrade(index - 1, "prev")}
+    <CardContent className="tradeCanvas @container flex flex-col gap-4">
+      <div
+        className="chartHead flex flex-wrap items-center justify-between gap-2"
+        role="group"
+        aria-label="日 K 线视图"
+      >
+        <CardTitle>日 K 线</CardTitle>
+        <CandleControls
+          pan={pan}
+          disabled={!bars.length}
+          zoomIn={() => changeView(0.8, 0.5, 0.5)}
+          zoomOut={() => changeView(zoomOutStep, 0.5, 0.5)}
+        >
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={start + count >= bars.length}
+            onClick={() => {
+              setStage(null);
+              setRange({ start: bars.length - count, count });
+            }}
           >
-            ‹ 上一笔
-          </button>
-          <span>
-            {index + 1} / {trades.length}
-          </span>
-          <button
-            disabled={!t || index === trades.length - 1}
-            data-move="next"
-            onClick={() => moveTrade(index + 1, "next")}
-          >
-            下一笔 ›
-          </button>
-        </div>
-      </div>
-      <section className="tradeCanvas">
-        <div className="chartHead" role="group" aria-label="日 K 线视图">
-          <small title="双指捏合缩放 · 横滑平移 · Ctrl 加滚轮缩放">日 K 线</small>
-          <div>
-            <button
-              disabled={!bars.length}
-              title="向前平移十根日线"
-              onClick={() => pan(-10)}
-            >
-              ‹
-            </button>
-            <button
-              disabled={!bars.length}
-              title="向后平移十根日线"
-              onClick={() => pan(10)}
-            >
-              ›
-            </button>
-            {t && <button onClick={reset}>整笔</button>}
-            <button
-              disabled={!bars.length}
-              onClick={() => changeView(0.8, 0.5, 0.5)}
-            >
-              放大
-            </button>
-            <button
-              disabled={!bars.length}
-              onClick={() => changeView(zoomOutStep, 0.5, 0.5)}
-            >
-              缩小
-            </button>
-          </div>
-        </div>
-        <PricePlot
-          bars={bars.slice(start, start + count)}
-          name={name}
-          labels={steps}
-          levels={levels}
-          marked={stage ? step?.date : undefined}
-          onView={changeView}
-        />
-        {step && (
-          <div className="stageDeck">
-            <div className="stageTabs" aria-label="核对成交节点">
-              {steps.map((n) => (
-                <button
-                  key={n.id}
-                  aria-pressed={n.id === step.id}
-                  onClick={() => focusStage(n)}
-                >
-                  <small>{n.date.slice(5)}</small>
-                  {n.title}
-                </button>
-              ))}
-            </div>
-            <div className="stageReadout" aria-live="polite">
-              {step.detail}
-            </div>
-          </div>
-        )}
-      </section>
-      <section className="fillLedger">
-        <PanelHead title="回测成交">
-          <small>{trades.length} 笔</small>
-        </PanelHead>
-
-        <div className="fillsSheet" ref={panel}>
-          <Sheet
-            columns={[
-              sortable("买入日期"),
-              "买入价",
-              sortable("卖出日期"),
-              "卖出价",
-              "数量",
-              sortable("盈亏 / 元"),
-              sortable("收益率"),
-            ]}
-          >
-            {trades.map((x, i) => {
-              const profit = pnl(x);
-              return (
-                <tr
-                  key={x.bought}
-                  className={i === index ? "sel" : ""}
-                  tabIndex={i === index ? 0 : -1}
-                  aria-selected={i === index}
-                  onClick={() => moveTrade(i, "row")}
-                  onKeyDown={(e) => {
-                    if (
-                      e.key !== "ArrowUp" &&
-                      e.key !== "ArrowDown" &&
-                      e.key !== "Enter"
-                    )
-                      return;
-                    e.preventDefault();
-                    choose(
-                      Math.max(
-                        0,
-                        Math.min(
-                          trades.length - 1,
-                          i +
-                            (e.key === "ArrowUp"
-                              ? -1
-                              : e.key === "ArrowDown"
-                                ? 1
-                                : 0),
-                        ),
-                      ),
-                    );
-                    requestAnimationFrame(() =>
-                      document
-                        .querySelector<HTMLElement>(".fillsSheet tr.sel")
-                        ?.focus({ preventScroll: true }),
-                    );
-                  }}
-                >
-                  <td>{x.bought}</td>
-                  <td>{px(x.price)}</td>
-                  <td>{x.sold ?? "持仓中"}</td>
-                  <td>{x.sold ? px(x.exit) : "—"}</td>
-                  <td>{x.qty}</td>
-                  <td className={color(profit)}>{signed(profit)}</td>
-                  <td
-                    className={color(profit)}
-                    title={x.sold ? "已实现收益率" : "期末浮动收益率"}
-                  >
-                    {signed(returnPct(x))}%
-                  </td>
-                </tr>
-              );
-            })}
-          </Sheet>
-          {!trades.length && (
-            <p className="empty">
-              {r ? "该标的在本次回测区间内无成交记录。" : "暂无成交记录"}
-            </p>
+            最新
+          </Button>
+          {t && (
+            <Button variant="outline" size="sm" onClick={reset}>
+              整笔
+            </Button>
           )}
-        </div>
-      </section>
-    </>
+        </CandleControls>
+      </div>
+      <PricePlot
+        key={start + "-" + count}
+        previousClose={bars[start - 1]?.close}
+        bars={bars.slice(start, start + count)}
+        ma20={ma20.slice(start, start + count)}
+        name={name}
+        labels={steps}
+        levels={levels}
+        marked={stage ? step?.date : undefined}
+      />
+      {step && (
+        <>
+          <ToggleGroup
+            className="stageTabs w-full"
+            variant="outline"
+            type="single"
+            aria-label="核对成交节点"
+            value={step.id}
+            onValueChange={(id) => {
+              focusStage(steps.find((n) => n.id === id) ?? step);
+            }}
+          >
+            {steps.map((n) => (
+              <ToggleGroupItem key={n.id} value={n.id} className="flex-1">
+                {n.title}
+                <span className="hidden text-muted-foreground @2xl:inline">
+                  {n.date.slice(5)}
+                </span>
+              </ToggleGroupItem>
+            ))}
+          </ToggleGroup>
+          <CardDescription aria-live="polite">{step.detail}</CardDescription>
+        </>
+      )}
+    </CardContent>
   );
 }

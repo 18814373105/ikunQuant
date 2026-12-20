@@ -1,10 +1,10 @@
 import type { Bar } from "./types";
 
 export const candleColors = {
-  up: "#ff727c",
-  down: "#40c697",
-  flat: "#a5acb2",
-} as const;
+  up: "var(--positive)",
+  down: "var(--negative)",
+  flat: "var(--muted-foreground)",
+};
 
 export function candleColor(bar: Bar) {
   if (bar.close === bar.open) return candleColors.flat;

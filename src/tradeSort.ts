@@ -1,4 +1,4 @@
-import { pnl, type Trade } from "./types";
+import { pnl, type Report, type Trade } from "./types";
 
 export type TradeColumn = "买入日期" | "卖出日期" | "盈亏 / 元" | "收益率";
 export type TradeSort = { column: TradeColumn; ascending: boolean };
@@ -27,4 +27,15 @@ export function compareTrades(a: Trade, b: Trade, sort: TradeSort) {
       break;
   }
   return (sort.ascending ? diff : -diff) || b.bought.localeCompare(a.bought);
+}
+
+export function memberPerformance(report: Report) {
+  return report.portfolio.members.map((member) => {
+    const trades = report.trades.filter((trade) => trade.code === member.code);
+    return {
+      ...member,
+      count: trades.length,
+      profit: trades.reduce((sum, trade) => sum + pnl(trade), 0),
+    };
+  });
 }

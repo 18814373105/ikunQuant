@@ -1,64 +1,99 @@
+import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
+import { Toggle } from "@/components/ui/toggle";
 import {
-  useState,
-  useMemo,
-  useEffect,
-  useRef,
-  useId,
-  type ReactNode,
-} from "react";
-import { type Report, type Trade, money, cname, color } from "./types";
-import { drawdown, drawdownPercent } from "./drawdown";
-import { DrawdownPlot } from "./DrawdownPlot";
+  Select,
+  SelectTrigger,
+  SelectValue,
+  SelectContent,
+  SelectGroup,
+  SelectItem,
+  SelectLabel,
+  SelectSeparator,
+} from "@/components/ui/select";
+import { Alert, AlertDescription } from "@/components/ui/alert";
+import {
+  Accordion,
+  AccordionContent,
+  AccordionItem,
+  AccordionTrigger,
+} from "@/components/ui/accordion";
+import { Empty, EmptyDescription } from "@/components/ui/empty";
+import { Separator } from "@/components/ui/separator";
+import { CardContent } from "@/components/ui/card";
+import { Spinner } from "@/components/ui/spinner";
+import { Badge } from "@/components/ui/badge";
+import { ChevronRight, Focus } from "lucide-react";
+import { EquityPlot, EquityReadout } from "./EquityPlot";
+import { RequestError } from "./RequestError";
+import { Button } from "@/components/ui/button";
+import { useState, useMemo, useEffect, type ReactNode } from "react";
+import {
+  type Report,
+  type ResearchReport,
+  type Trade,
+  money,
+  cname,
+  color,
+} from "./types";
+import { drawdown, drawdownPercent, metrics } from "./experimentMetrics";
+
 import { invoke } from "./api";
 import { PanelHead, signed } from "./Sheets";
 export function EquityReview({
   r,
   extraAction,
   onTrade,
+  buyAndHold: hold,
+  seriesName = r.portfolio.name,
   title = "回测权益走势",
 }: {
-  r: Report | Pick<Report, "equity" | "portfolio">;
+  r:
+    | ResearchReport
+    | {
+        equity: Report["equity"];
+        portfolio: Pick<Report["portfolio"], "name" | "capital" | "members">;
+      };
   title?: string;
+  seriesName?: string;
   extraAction?: ReactNode;
+  buyAndHold?: Report["equity"];
   onTrade?: (t: Trade) => void;
 }) {
   const points = r.equity,
     n = points.length;
-  const chart = useRef<SVGSVGElement>(null);
-  const gradient = useId();
-  const [size, setSize] = useState({ w: 600, h: 220 });
-  useEffect(() => {
-    const svg = chart.current!;
-    const observer = new ResizeObserver(([entry]) => {
-      if (entry.contentRect.width && entry.contentRect.height)
-        setSize({ w: entry.contentRect.width, h: entry.contentRect.height });
-    });
-    observer.observe(svg);
-    return () => observer.disconnect();
-  }, []);
-  const left = 10,
-    right = Math.max(50, size.w - 57),
-    axisBottom = Math.max(38, size.h - 25),
-    bottom = onTrade ? Math.max(38, axisBottom * 0.58) : axisBottom;
   const episode = useMemo(() => drawdown(points), [points]);
   const { from, trough, depth, recovery } = episode;
   const [focused, setFocused] = useState(false);
-  const [day, D] = useState(n - 1),
-    [hover, H] = useState<number | null>(null);
+  const [day, setDay] = useState(n - 1),
+    [hover, setHover] = useState<number | null>(null);
   const i = Math.min(n - 1, day),
     point = points[i],
     last = points[n - 1];
-  const [symbol, setSymbol] = useState("");
+  const research = "bars" in r;
+  const indexOnly = research && !hold;
+  const stored = "basis" in r ? r.basis?.benchmark : undefined;
+  const [symbol, setSymbol] = useState(
+    hold ? "hold" : stored ? "sh000001" : "sh000300",
+  );
   const [unit, setUnit] = useState<"%" | "元">("%");
   const [quotes, setQuotes] = useState<Record<string, number>>({});
   const [status, setStatus] = useState("");
+  const [error, setError] = useState("");
   const [attempt, retry] = useState(0);
   const firstDate = points[0].date,
     lastDate = last.date;
+  const frozen = symbol === "sh000001" ? stored : undefined;
   useEffect(() => {
     let active = true;
-    setQuotes({});
-    if (!symbol) {
+    setQuotes(frozen ?? {});
+    setError("");
+    if (frozen) {
+      setStatus(
+        frozen[firstDate] ? "" : "实验快照缺少首日上证指数收盘价，无法比较",
+      );
+      return;
+    }
+    if (!symbol || symbol === "hold") {
       setStatus("");
       return;
     }
@@ -73,80 +108,59 @@ export function EquityReview({
         setQuotes(data);
         setStatus(data[firstDate] ? "" : "缺少起始日收盘，无法比较");
       })
-      .catch(() => {
-        if (active) setStatus("指数行情读取失败");
+      .catch((cause) => {
+        if (active) {
+          setError(String(cause));
+          setStatus("");
+        }
       });
     return () => {
       active = false;
     };
-  }, [symbol, firstDate, lastDate, attempt]);
+  }, [symbol, firstDate, lastDate, attempt, frozen]);
   const capital = r.portfolio.capital;
+  const original = useMemo(
+    () => (research ? metrics(points, capital) : null),
+    [research, points, capital],
+  );
   const percent = unit === "%";
   const base = quotes[firstDate];
-  const { strategy, benchmark, low, high, x, y, strategyPath, indexPath } =
-    useMemo(() => {
-      const strategy = points.map((p) =>
-        percent ? (p.value / capital - 1) * 100 : p.value,
-      );
-      const benchmark = points.map((p) => {
-        const close = quotes[p.date];
-        if (!base || !close) return null;
-        return percent ? (close / base - 1) * 100 : (capital * close) / base;
+  const benchmark = useMemo(() => {
+    // Hold starts with the exact opening fills. Include its first day's gain or loss.
+    if (symbol === "hold" && hold) {
+      return points.map((p, i) => {
+        const held = hold[i];
+        if (held?.date !== p.date) return null;
+        return percent ? (held.value / capital - 1) * 100 : held.value;
       });
-      const values = [
-        ...strategy,
-        ...benchmark.filter((v): v is number => v !== null),
-        percent ? 0 : capital,
-      ];
-      const min = Math.min(...values),
-        max = Math.max(...values);
-      const padding = (max - min) * 0.07 || (percent ? 1 : capital * 0.005);
-      const low = min - padding,
-        high = max + padding;
-      const x = (index: number) =>
-          n === 1
-            ? (left + right) / 2
-            : left + (index * (right - left)) / (n - 1),
-        y = (v: number) => bottom - ((v - low) / (high - low)) * (bottom - 14);
-      function path(values: (number | null)[]) {
-        return values
-          .map((v, j) =>
-            v === null
-              ? ""
-              : (j === 0 || values[j - 1] === null ? "M" : "L") +
-                x(j) +
-                " " +
-                y(v),
-          )
-          .join(" ");
-      }
-      return {
-        strategy,
-        benchmark,
-        low,
-        high,
-        x,
-        y,
-        strategyPath: path(strategy),
-        indexPath: path(benchmark),
-      };
-    }, [points, n, capital, percent, quotes, base, right, bottom]);
-  const gridValues = Array.from(
-    { length: 5 },
-    (_, i) => low + ((high - low) * i) / 4,
-  );
-  const readIndex = hover ?? i;
-  const strategyValue = strategy[readIndex],
-    benchmarkValue = benchmark[readIndex];
+    }
+    return points.map((p) => {
+      const close = quotes[p.date];
+      if (!base || !close) return null;
+      return percent ? (close / base - 1) * 100 : (capital * close) / base;
+    });
+  }, [points, quotes, base, capital, percent, symbol, hold]);
+  const readIndex = hover !== null && points[hover] ? hover : i;
+  const selected = points[readIndex];
+  const strategyValue = percent
+    ? (selected.value / capital - 1) * 100
+    : selected.value;
+  const benchmarkValue = benchmark[readIndex];
   const delta = benchmarkValue === null ? null : strategyValue - benchmarkValue;
   const valueLabel = (v: number | null) =>
     v === null ? "—" : percent ? signed(v) + "%" : "¥" + money(v);
-  const indexName = symbol === "sh000300" ? "沪深300" : "上证指数";
-  const selected = points[hover ?? i];
-  const firstMonitoringPoint = n === 1 && !onTrade;
+  const csi = research ? "沪深300 · 联网" : "沪深300";
+  const shanghai = research
+    ? stored
+      ? "上证指数 · 快照"
+      : "上证指数 · 联网"
+    : "上证指数";
+  const indexName =
+    symbol === "hold" ? "买入并持有" : symbol === "sh000300" ? csi : shanghai;
+
   const involved = useMemo(
     () =>
-      "bars" in r
+      onTrade && "bars" in r
         ? r.trades
             .filter(
               (t) =>
@@ -166,283 +180,182 @@ export function EquityReview({
             })
             .sort((a, b) => Math.abs(b.v) - Math.abs(a.v))
         : [],
-    [r, point.date],
+    [r, point.date, onTrade],
   );
-  const locate = (clientX: number, svg: SVGSVGElement) => {
-    const box = svg.getBoundingClientRect();
-    return Math.max(
-      0,
-      Math.min(
-        n - 1,
-        Math.round(((clientX - box.left - left) * (n - 1)) / (right - left)),
-      ),
-    );
-  };
   return (
-    <section className="panel researchchart">
+    <section className="researchchart flex min-h-0 flex-1 flex-col gap-4 overflow-auto [&_.equityPlot]:min-h-56">
       <PanelHead title={title}>
-        <div className="equityTools">
-          {extraAction}
-          <select
-            aria-label="对比指数"
-            value={symbol}
-            onChange={(e) => {
-              setSymbol(e.target.value);
-              setQuotes({});
-              setStatus(e.target.value ? "正在读取指数…" : "");
-            }}
+        {extraAction}
+        <Select
+          value={symbol || "none"}
+          onValueChange={(value) => {
+            setQuotes({});
+            setSymbol(value === "none" ? "" : value);
+          }}
+        >
+          <SelectTrigger
+            size="sm"
+            aria-label={indexOnly ? "指数基准" : hold ? "对照基准" : "对比指数"}
           >
-            <option value="">无</option>
-            <option value="sh000300">沪深300</option>
-            <option value="sh000001">上证指数</option>
-          </select>
-          <div className="unitToggle" aria-label="权益图单位">
-            {(["%", "元"] as const).map((u) => (
-              <button
-                key={u}
-                aria-pressed={u === unit}
-                onClick={() => setUnit(u)}
-              >
-                {u}
-              </button>
-            ))}
-          </div>
-        </div>
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            {!indexOnly && (
+              <SelectGroup>
+                <SelectItem value="none">不对比</SelectItem>
+                {hold && <SelectItem value="hold">买入并持有</SelectItem>}
+              </SelectGroup>
+            )}
+            {hold && <SelectSeparator />}
+            <SelectGroup>
+              {hold && <SelectLabel>指数基准</SelectLabel>}
+              <SelectItem value="sh000300">{csi}</SelectItem>
+              <SelectItem value="sh000001">{shanghai}</SelectItem>
+            </SelectGroup>
+          </SelectContent>
+        </Select>
+        <ToggleGroup
+          type="single"
+          variant="outline"
+          size="sm"
+          aria-label="权益图单位"
+          value={unit}
+          onValueChange={(u) => {
+            if (u === "%" || u === "元") setUnit(u);
+          }}
+        >
+          <ToggleGroupItem value="%">%</ToggleGroupItem>
+          <ToggleGroupItem value="元">元</ToggleGroupItem>
+        </ToggleGroup>
       </PanelHead>
-      {onTrade && (
-        <div className="ddStats">
-          <div>
-            <small>组合收益率</small>
-            <b className={color(last.value - capital)}>
-              {signed((last.value / capital - 1) * 100)}%
-            </b>
-          </div>
-          <div>
-            <small>最大回撤</small>
-            <b className="ddDepth">{drawdownPercent(depth)}</b>
-          </div>
-          <div>
-            <small>峰谷损失 / 元</small>
-            <b>{money(episode.amount)}</b>
-          </div>
-          <button
-            className="ddLocate"
-            disabled={!depth}
-            aria-pressed={focused}
-            onClick={() => {
-              setFocused(!focused);
-              H(null);
-              D(focused ? n - 1 : trough);
-            }}
-          >
-            {focused ? "收起区间" : "定位区间"}
-          </button>
-        </div>
+      {original && (
+        <>
+          <CardContent className="ddStats grid grid-cols-2 items-center gap-3 tabular-nums @xl:grid-cols-4 [&_b]:block [&_b]:text-xl [&_b]:font-semibold">
+            <div>
+              <small>累计收益率</small>
+              <b className={color(original.total)}>
+                {signed(original.total * 100)}%
+              </b>
+            </div>
+            <div>
+              <small>年化收益率</small>
+              <b className={color(original.annual ?? 0)}>
+                {original.annual === null
+                  ? "—"
+                  : signed(original.annual * 100) + "%"}
+              </b>
+            </div>
+            <div>
+              <small>最大回撤</small>
+              <b>{drawdownPercent(original.drawdown)}</b>
+            </div>
+            <div>
+              <small>峰谷损失 / 元</small>
+              <b>{money(episode.amount)}</b>
+            </div>
+          </CardContent>
+          <CardContent className="flex flex-wrap items-center justify-between gap-2">
+            <small>
+              {firstDate} 至 {lastDate}
+            </small>
+            <Toggle
+              variant="outline"
+              size="sm"
+              disabled={!depth}
+              pressed={focused}
+              onPressedChange={(active) => {
+                setFocused(active);
+                setHover(null);
+                setDay(active ? trough : n - 1);
+              }}
+            >
+              <Focus data-icon="inline-start" />
+              {focused ? "收起回撤详情" : "定位最大回撤"}
+            </Toggle>
+          </CardContent>
+          <Separator />
+        </>
       )}
-      <div className="comparisonMetrics">
-        <div>
-          <small className="strategyKey">{r.portfolio.name}</small>
-          <b className={percent ? color(strategyValue) : ""}>
-            {valueLabel(strategyValue)}
-          </b>
-        </div>
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 px-6 text-sm tabular-nums">
+        <span className="flex items-center gap-1.5">
+          <i className="size-2 rounded-sm bg-primary" />
+          <span className="max-w-32 truncate">{seriesName}</span>
+          <strong>{valueLabel(strategyValue)}</strong>
+        </span>
         {symbol && (
           <>
-            <div>
-              <small className="indexKey">
-                {indexName}
-                {percent ? "收益" : "等值权益"}
-              </small>
-              <b
-                className={
-                  percent && benchmarkValue !== null
-                    ? color(benchmarkValue)
-                    : ""
-                }
-              >
-                {valueLabel(benchmarkValue)}
-              </b>
-            </div>
-            <div>
-              <small>{percent ? "收益差 / 百分点" : "权益差 / 元"}</small>
-              <b className={delta === null ? "" : color(delta)}>
-                {delta === null ? "—" : signed(delta)}
-              </b>
-            </div>
+            <span className="flex items-center gap-1.5">
+              <i className="size-2 rounded-sm bg-warning" />
+              {indexName}
+              <strong>{valueLabel(benchmarkValue)}</strong>
+            </span>
+            <span>
+              {percent ? "收益差" : "权益差"}　
+              <strong className={delta === null ? undefined : color(delta)}>
+                {delta === null
+                  ? "—"
+                  : signed(delta) + (percent ? " 个百分点" : " 元")}
+              </strong>
+            </span>
           </>
         )}
       </div>
-      <svg
-        ref={chart}
-        className="equityPlot"
-        viewBox={`0 0 ${size.w} ${size.h}`}
-        preserveAspectRatio="none"
-        role="img"
-        aria-label={`组合权益${symbol ? "与" + indexName + "同期对比" : ""}${onTrade ? "与每日回撤" : ""}，点击锁定日期，左右键逐日移动`}
-        tabIndex={0}
-        onPointerMove={(e) => H(locate(e.clientX, e.currentTarget))}
-        onPointerLeave={() => H(null)}
-        onClick={(e) => D(locate(e.clientX, e.currentTarget))}
-        onKeyDown={(e) => {
-          if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
-            e.preventDefault();
-            D(
-              Math.max(
-                0,
-                Math.min(n - 1, i + (e.key === "ArrowLeft" ? -1 : 1)),
-              ),
-            );
-            H(null);
-          }
-        }}
-      >
-        <defs>
-          <linearGradient id={gradient} x1="0" y1="0" x2="0" y2="1">
-            <stop stopColor="#e9b67e" stopOpacity=".18" />
-            <stop offset="1" stopColor="#e9b67e" stopOpacity="0" />
-          </linearGradient>
-        </defs>
-        {focused && (
-          <rect
-            className="ddInterval"
-            x={x(from)}
-            y={10}
-            width={x(trough) - x(from)}
-            height={axisBottom - 10}
-            fill="var(--drawdown)"
-            opacity=".09"
-          />
-        )}
-        {gridValues.map((v) => (
-          <g key={v}>
-            <path
-              className="gridLine"
-              strokeDasharray="3 4"
-              d={`M${left} ${y(v)}H${right}`}
-            />
-            <text x={right + 7} y={y(v) + 3}>
-              {percent ? v.toFixed(1) + "%" : (v / 10000).toFixed(2) + "万"}
-            </text>
-          </g>
-        ))}
-        <path
-          d={strategyPath + ` L${x(n - 1)} ${bottom}H${x(0)}Z`}
-          fill={`url(#${gradient})`}
-        />
-        {symbol && (
-          <path
-            data-series="benchmark"
-            d={indexPath}
-            fill="none"
-            stroke="#829bb4"
-            strokeWidth="1.6"
-          />
-        )}
-        <path d={strategyPath} fill="none" stroke="#e9b67e" strokeWidth="2" />
-        <circle cx={x(n - 1)} cy={y(strategy[n - 1])} r="3" fill="#f5c991" />
-        {firstMonitoringPoint && (
-          <g className="firstEquityPoint">
-            <circle cx={x(0)} cy={y(strategy[0])} r="8" />
-            <text
-              x={x(0)}
-              y={
-                y(strategy[0]) < 48 ? y(strategy[0]) + 25 : y(strategy[0]) - 17
-              }
-              textAnchor="middle"
-            >
-              首日权益　¥{money(points[0].value)}
-            </text>
-          </g>
-        )}
-        {onTrade && (
-          <DrawdownPlot
-            episode={episode}
-            x={x}
-            left={left}
-            right={right}
-            top={bottom + 32}
-            bottom={axisBottom}
-            index={readIndex}
-            focused={focused}
-          />
-        )}
-        {focused &&
-          ([
-            [from, "前高"],
-            [trough, "谷底"],
-            [recovery, "收复"],
-          ] as const).map(([j, name], k) => {
-            if (j < 0) return null;
-            const xx = x(j),
-              yy = y(strategy[j]);
-            const nearPrior = k > 0 && xx - x(k === 1 ? from : trough) < 38;
-            return (
-              <g key={name} data-stage={name}>
-                <title>
-                  {name}　{points[j].date}　¥{money(points[j].value)}
-                </title>
-                <path
-                  d={`M${xx} ${yy}V${axisBottom}`}
-                  stroke="#78857f"
-                  strokeDasharray="2 4"
-                />
-                <circle cx={xx} cy={yy} r="3" fill="#f0c595" />
-                <text
-                  className="ddStageLabel"
-                  x={Math.max(left + 13, Math.min(right - 13, xx))}
-                  y={
-                    nearPrior
-                      ? Math.min(bottom + 3, yy + 15)
-                      : Math.max(11, yy - 9)
-                  }
-                  textAnchor="middle"
-                >
-                  {name}
-                </text>
-              </g>
-            );
-          })}
-        {(hover !== null || i !== n - 1) && (
-          <path
-            d={`M${x(readIndex)} 10V${axisBottom}`}
-            stroke="#b1b5b7"
-            strokeDasharray="3 3"
-          />
-        )}
-        {[...new Set([0, Math.floor(n / 2), n - 1])].map((j) => (
-          <text
-            key={j}
-            x={x(j)}
-            y={size.h - 3}
-            textAnchor={
-              n === 1
-                ? "middle"
-                : j === 0
-                  ? "start"
-                  : j === n - 1
-                    ? "end"
-                    : "middle"
-            }
-          >
-            {points[j].date}
-          </text>
-        ))}
-      </svg>
+      <EquityPlot
+        points={points}
+        capital={capital}
+        percent={percent}
+        benchmark={symbol ? benchmark : undefined}
+        indexName={indexName}
+        episode={research ? episode : undefined}
+        focused={focused}
+        index={readIndex}
+        onHover={setHover}
+        onLock={setDay}
+      />
       {symbol && (status || benchmarkValue === null) && (
-        <div className="indexStatus">
-          {status || "该日缺少指数收盘价"}{" "}
-          {status && status !== "正在读取指数…" && (
-            <button onClick={() => retry((a) => a + 1)}>重试</button>
+        <CardContent>
+          {error ? (
+            <RequestError
+              title="无法读取对比指数"
+              error={error}
+              retry={() => retry((n) => n + 1)}
+            />
+          ) : status === "正在读取指数…" ? (
+            <div
+              className="flex items-center gap-2 text-sm text-muted-foreground"
+              role="status"
+            >
+              <Spinner />
+              {status}
+            </div>
+          ) : (
+            <Alert variant="warning" className="py-2">
+              <AlertDescription className="flex items-center gap-3">
+                {status ||
+                  (symbol === "hold"
+                    ? "该日缺少买入并持有估值"
+                    : "该日缺少指数收盘价")}
+                {status && !frozen && (
+                  <Button
+                    variant="outline"
+                    size="xs"
+                    onClick={() => retry((a) => a + 1)}
+                  >
+                    重试
+                  </Button>
+                )}
+              </AlertDescription>
+            </Alert>
           )}
-        </div>
+        </CardContent>
       )}
-      <div className="hint">
-        {selected.date}　策略权益 ¥{money(selected.value)}　现金 ¥
-        {money(selected.cash)}
-        {onTrade && "　回撤 " + drawdownPercent(episode.daily[readIndex])}
-      </div>
+      <EquityReadout
+        point={selected}
+        pinned={i !== n - 1}
+        reset={() => setDay(n - 1)}
+      />
       {focused && (
-        <div className="ddStages">
+        <CardContent className="ddStages grid grid-cols-3 gap-3 text-sm [&_b]:my-1 [&_b]:block [&_b]:font-mono [&_span]:text-muted-foreground">
           <div>
             <small>前高</small>
             <b>{points[from].date}</b>
@@ -464,32 +377,51 @@ export function EquityReview({
                 : "谷底后 " + (recovery - trough) + " 个交易日"}
             </span>
           </div>
-        </div>
+        </CardContent>
       )}
       {onTrade && (
-        <details className="equityMore dateMore">
-          <summary>查看锁定日的持仓与成交</summary>
-          <div className="dateInfo">
-            <b>
-              {point.date}　¥{money(point.value)}
-            </b>
-            <p>当日收盘持仓 {point.held.length} 只</p>
-            {involved.map(({ t, v }) => (
-              <button
-                className="exposure"
-                key={t.code + t.bought}
-                onClick={() => onTrade(t)}
-              >
-                <span>
-                  {cname(r.portfolio, t.code)}{" "}
-                  <small>{t.sold === point.date ? "当日平仓" : "持仓中"}</small>
+        <>
+          <Separator />
+          <Accordion type="single" collapsible className="px-6">
+            <AccordionItem value="exposure">
+              <AccordionTrigger className="items-center py-3">
+                <span className="flex items-center gap-2">
+                  持仓与成交 <Badge variant="secondary">{point.date}</Badge>{" "}
+                  <small className="text-muted-foreground">
+                    收盘持仓 {point.held.length} 只
+                  </small>
                 </span>
-                <b className={color(v)}>{signed(v)} ›</b>
-              </button>
-            ))}
-            {!involved.length && <small>本日无持仓或平仓交易。</small>}
-          </div>
-        </details>
+              </AccordionTrigger>
+              <AccordionContent>
+                {involved.map(({ t, v }) => (
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    className="w-full justify-between"
+                    key={t.code + t.bought}
+                    onClick={() => onTrade(t)}
+                  >
+                    <span>
+                      {cname(r.portfolio, t.code)}　
+                      <small>
+                        {t.sold === point.date ? "当日平仓" : "持仓中"}
+                      </small>
+                    </span>
+                    <span className="flex items-center gap-2">
+                      <span className={color(v)}>{signed(v)}</span>
+                      <ChevronRight data-icon="inline-end" />
+                    </span>
+                  </Button>
+                ))}
+                {!involved.length && (
+                  <Empty className="p-3 md:p-3">
+                    <EmptyDescription>当日无持仓或平仓记录</EmptyDescription>
+                  </Empty>
+                )}
+              </AccordionContent>
+            </AccordionItem>
+          </Accordion>
+        </>
       )}
     </section>
   );
