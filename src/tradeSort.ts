@@ -1,4 +1,4 @@
-import { pnl, type Report, type Trade } from "./types";
+import { pnl, type ResearchReport, type Trade } from "./types";
 
 export type TradeColumn = "买入日期" | "卖出日期" | "盈亏 / 元" | "收益率";
 export type TradeSort = { column: TradeColumn; ascending: boolean };
@@ -29,13 +29,48 @@ export function compareTrades(a: Trade, b: Trade, sort: TradeSort) {
   return (sort.ascending ? diff : -diff) || b.bought.localeCompare(a.bought);
 }
 
-export function memberPerformance(report: Report) {
-  return report.portfolio.members.map((member) => {
-    const trades = report.trades.filter((trade) => trade.code === member.code);
-    return {
-      ...member,
-      count: trades.length,
-      profit: trades.reduce((sum, trade) => sum + pnl(trade), 0),
-    };
-  });
+export function memberPerformance(report: ResearchReport) {
+  const rows = new Map(
+    report.portfolio.members.map((member) => [
+      member.code,
+      { ...member, count: 0, bought: 0, profit: 0 },
+    ]),
+  );
+  if ("balance" in report) {
+    for (const plan of report.balance.plans) {
+      for (const order of plan.orders) {
+        if (!order.qty || order.price === null) continue;
+        const row = rows.get(order.code)!;
+        const amount = order.price * order.qty;
+        row.profit -= order.costs ?? 0;
+        if (order.amount > 0) {
+          row.count++;
+          row.bought += amount;
+          row.profit -= amount;
+        } else {
+          row.profit += amount;
+        }
+      }
+    }
+    // Use the same closing marks as the equity curve, including suspended stocks.
+    const last = report.equity.at(-1);
+    const weights = report.balance.weights.at(-1);
+    if (last && weights) {
+      for (const row of rows.values()) {
+        row.profit += (last.value * weights[row.code]) / 100;
+        row.profit += report.balance.dividends?.[row.code] ?? 0;
+      }
+    }
+  } else {
+    for (const trade of report.trades) {
+      const row = rows.get(trade.code)!;
+      row.count++;
+      row.bought += trade.price * trade.qty;
+      row.profit += pnl(trade);
+    }
+  }
+  return Array.from(rows.values(), (row) => ({
+    ...row,
+    returnPct: row.bought ? (100 * row.profit) / row.bought : null,
+  }));
 }

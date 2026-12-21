@@ -23,6 +23,7 @@ import {
   sameDraft,
   type ResearchDraft,
   balanceModes,
+  weightBasis,
   strategyLabels,
   strategyOf,
   type Experiment,
@@ -32,6 +33,7 @@ import { versionDescription, versionLabel } from "./experimentMetrics";
 function parameters(draft: ResearchDraft): Record<string, string> {
   if ("allocations" in draft) {
     const result: Record<string, string> = {
+      仓位计算基准: weightBasis(draft.fixed_capital),
       再平衡方式: balanceModes[draft.mode],
     };
     for (const { code, name } of draft.members) {
@@ -78,7 +80,6 @@ export function SnapshotInfo({
       strategyLabels[strategyOf(current)],
     ],
     ["运行时名称", saved.name, current.name.trim() || "自动命名"],
-    ["回测区间", saved.years + " 年", current.years + " 年"],
     ["初始资金 / 元", money(saved.capital), money(current.capital)],
     ["成分标的", members(saved), members(current)],
     ...Array.from(

@@ -45,7 +45,7 @@ import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { invoke } from "./api";
 import { RequestError } from "./RequestError";
-import { MemberFields } from "./StrategyFields";
+import { MemberFields, useListedCodes } from "./StrategyFields";
 import {
   splitCodes,
   uniqueStocks,
@@ -91,6 +91,7 @@ export function PoolEditor({
 }
 
 function PoolForm({ pool, pools, portfolios, saved }: EditorProps) {
+  const direct = pool.id === 0 && pool.name === "全部标的";
   const [name, setName] = useState(pool.name);
   const [members, setMembers] = useState(pool.members);
   const [tab, setTab] = useState("select");
@@ -101,9 +102,11 @@ function PoolForm({ pool, pools, portfolios, saved }: EditorProps) {
   const [error, setError] = useState("");
   const [attempted, setAttempted] = useState(false);
   const busy = pending !== null;
-  const universe = uniqueStocks(
+  const available = uniqueStocks(
     [...pools, ...portfolios].flatMap((p) => p.members),
   );
+  const listed = useListedCodes(available);
+  const universe = available.filter((s) => listed.has(s.code));
   const sources = [
     ...portfolios.map((p) => ({
       id: "portfolio-" + p.id,
@@ -116,7 +119,7 @@ function PoolForm({ pool, pools, portfolios, saved }: EditorProps) {
   ];
   const picked = sources.find((s) => s.id === source)?.item;
   const reserved =
-    name.trim() === "全部标的" ||
+    (!direct && name.trim() === "全部标的") ||
     pools.some((p) => p.name === name.trim() && p.id !== pool.id);
   const problem = reserved
     ? "标的池名称已被使用"
@@ -127,7 +130,7 @@ function PoolForm({ pool, pools, portfolios, saved }: EditorProps) {
   const included = new Set(members.map((m) => m.code));
   const incoming = codes.filter((code) => !included.has(code));
   const repeated = duplicates + codes.length - incoming.length;
-  const toCopy = picked?.members.filter((m) => !included.has(m.code)) ?? [];
+  const toCopy = picked?.members.filter((m) => listed.has(m.code) && !included.has(m.code)) ?? [];
   function merge(stocks: Stock[]) {
     setMembers(uniqueStocks([...members, ...stocks]));
   }
@@ -173,6 +176,7 @@ function PoolForm({ pool, pools, portfolios, saved }: EditorProps) {
     setError("");
     try {
       const result = await invoke<StockPool>("save_stock_pool", {
+        direct,
         pool: { ...pool, name: name.trim(), members: uniqueStocks(members) },
       });
       saved(result);
@@ -192,13 +196,13 @@ function PoolForm({ pool, pools, portfolios, saved }: EditorProps) {
       onInteractOutside={(event) => event.preventDefault()}
     >
       <DialogHeader>
-        <DialogTitle>{pool.id ? "编辑标的池" : "新建标的池"}</DialogTitle>
-        <DialogDescription className="sr-only">
-          标的池名称和成分
+        <DialogTitle>{direct ? "添加标的" : pool.id ? "编辑标的池" : "新建标的池"}</DialogTitle>
+        <DialogDescription>
+          {direct ? "直接添加股票或 ETF，取消勾选可移除直接添加的标的。已有分组不受影响。" : "分组仅用于整理标的，每只标的独立回测。"}
         </DialogDescription>
       </DialogHeader>
       <FieldGroup className="gap-4">
-        <Field data-invalid={!!problem} data-disabled={busy}>
+        {!direct && <Field data-invalid={!!problem} data-disabled={busy}>
           <FieldLabel htmlFor="pool-name">标的池名称</FieldLabel>
           <Input
             id="pool-name"
@@ -210,7 +214,7 @@ function PoolForm({ pool, pools, portfolios, saved }: EditorProps) {
             placeholder="宽基与红利"
           />
           {problem && <FieldError>{problem}</FieldError>}
-        </Field>
+        </Field>}
         <Tabs value={tab} onValueChange={setTab} className="gap-4">
           <TabsList className="w-full" aria-label="添加标的方式">
             <TabsTrigger value="select" disabled={busy}>
@@ -219,7 +223,7 @@ function PoolForm({ pool, pools, portfolios, saved }: EditorProps) {
             <TabsTrigger value="codes" disabled={busy}>
               批量代码
             </TabsTrigger>
-            {!!sources.length && (
+            {!direct && !!sources.length && (
               <TabsTrigger value="copy" disabled={busy}>
                 从组合或池复制
               </TabsTrigger>
@@ -227,6 +231,7 @@ function PoolForm({ pool, pools, portfolios, saved }: EditorProps) {
           </TabsList>
           <TabsContent value="select">
             <MemberFields
+              label={direct ? "直接添加的标的" : undefined}
               members={members}
               universe={universe}
               change={setMembers}
@@ -342,7 +347,7 @@ function PoolForm({ pool, pools, portfolios, saved }: EditorProps) {
                 {picked
                   ? toCopy.length
                     ? "添加 " + toCopy.length + " 只"
-                    : "已全部在池中"
+                    : "没有可新增的已上市标的"
                   : "添加到本池"}
               </Button>
             </Field>
@@ -360,7 +365,7 @@ function PoolForm({ pool, pools, portfolios, saved }: EditorProps) {
       <DialogFooter className="items-center">
         {tab !== "select" && (
           <Badge variant="secondary" className="sm:mr-auto">
-            池内 {members.length} 只
+            已选 {members.length} 只
           </Badge>
         )}
         <DialogClose asChild>
@@ -375,7 +380,7 @@ function PoolForm({ pool, pools, portfolios, saved }: EditorProps) {
         ) : (
           <Button disabled={busy || !!text.trim() || reserved} onClick={save}>
             {pending === "save" && <Spinner data-icon="inline-start" />}
-            保存标的池
+            {direct ? "保存标的" : "保存标的池"}
           </Button>
         )}
       </DialogFooter>

@@ -1,6 +1,6 @@
 use crate::model::*;
 use anyhow::{ensure, Context, Result};
-use rusqlite::{params, Connection, OptionalExtension, Row, Transaction};
+use rusqlite::{params, Connection, OptionalExtension, Row, Transaction, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
@@ -54,10 +54,7 @@ fn comparison(report: &Report<ResearchDraft>) -> String {
         ResearchDraft::Balance(_) => (None, None),
         ResearchDraft::Reversal(_) => {
             let closed = r.trades.iter().filter(|t| t.sold.is_some());
-            let wins = closed
-                .clone()
-                .filter(|t| t.exit > t.price && t.qty > 0)
-                .count();
+            let wins = closed.clone().filter(|t| t.pnl() > 0.).count();
             (Some(closed.count()), Some(wins))
         }
     };
@@ -91,6 +88,101 @@ pub(crate) fn warning_count(replay: &Replay) -> usize {
         .count()
 }
 
+fn member_list(p: &ResearchDraft) -> String {
+    p.members()
+        .iter()
+        .map(|m| format!("{} {}", m.code, m.name))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn config_key(draft: &ResearchDraft) -> String {
+    let mut codes: Vec<_> = draft.members().iter().map(|m| &m.code).collect();
+    codes.sort_unstable();
+    let mut config = json!(draft);
+    let fields = config.as_object_mut().unwrap();
+    fields.remove("name");
+    fields.remove("years");
+    fields.insert("members".into(), json!(codes));
+    config.to_string()
+}
+
+pub fn migrate_v8(tx: &Transaction<'_>) -> Result<()> {
+    tx.execute_batch(
+        "ALTER TABLE experiment_index ADD COLUMN config TEXT;
+         CREATE UNIQUE INDEX experiment_config ON experiment_index(config);
+         ALTER TABLE experiments ADD COLUMN merged_into INTEGER REFERENCES experiments(id) ON DELETE CASCADE;
+         CREATE TABLE experiment_periods (
+             experiment INTEGER NOT NULL REFERENCES experiments(id) ON DELETE CASCADE,
+             years INTEGER NOT NULL, version INTEGER NOT NULL, body TEXT NOT NULL,
+             PRIMARY KEY(experiment,years)
+         );",
+    )?;
+    // Prefer full history, then the newest snapshot. Keep old IDs and bodies intact.
+    let ids = tx
+        .prepare("SELECT id FROM experiment_index ORDER BY years=0 DESC,id DESC")?
+        .query_map([], |row| row.get::<_, i64>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    for id in ids {
+        let json: String = tx.query_row(
+            "SELECT json_extract(body,'$.portfolio') FROM experiments WHERE id=?",
+            [id],
+            |row| row.get(0),
+        )?;
+        let draft: ResearchDraft = serde_json::from_str(&json)?;
+        let key = config_key(&draft);
+        if let Some((main, years)) = find(tx, &key)? {
+            tx.execute(
+                "UPDATE experiments SET merged_into=? WHERE id=?",
+                [main, id],
+            )?;
+            tx.execute(
+                "UPDATE experiment_index SET favorite=1 WHERE id=? AND
+                 (SELECT favorite FROM experiment_index WHERE id=?)=1",
+                [main, id],
+            )?;
+            if draft.years() != years {
+                tx.execute(
+                    "INSERT OR IGNORE INTO experiment_periods
+                     SELECT ?,years,version,body FROM experiments JOIN experiment_index USING(id) WHERE id=?",
+                    [main,id])?;
+            }
+        } else {
+            tx.execute(
+                "UPDATE experiment_index SET config=? WHERE id=?",
+                params![key, id],
+            )?;
+        }
+    }
+    Ok(())
+}
+
+fn find(c: &Connection, key: &str) -> Result<Option<(i64, u32)>> {
+    Ok(c.query_row(
+        "SELECT id,years FROM experiment_index WHERE config=?",
+        [key],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )
+    .optional()?)
+}
+
+pub fn cached(c: &Connection, draft: &ResearchDraft) -> Result<Option<Experiment>> {
+    let mut q = c.prepare(
+        "SELECT i.id,i.name,i.favorite,
+            CASE WHEN i.years=?1 THEN i.version ELSE p.version END,
+            CASE WHEN i.years=?1 THEN e.body ELSE p.body END
+         FROM experiment_index i JOIN experiments e ON e.id=i.id
+         LEFT JOIN experiment_periods p ON p.experiment=i.id AND p.years=?1
+         WHERE i.config=?2 AND (CASE WHEN i.years=?1 THEN i.version ELSE p.version END)=?3",
+    )?;
+    let mut rows = q.query(params![
+        draft.years(),
+        config_key(draft),
+        EXPERIMENT_VERSION
+    ])?;
+    rows.next()?.map(read_experiment).transpose()
+}
+
 fn index(c: &Connection, id: i64, report: &Report<ResearchDraft>, version: u32) -> Result<()> {
     let p = &report.portfolio;
     let r = &report.replay;
@@ -98,12 +190,6 @@ fn index(c: &Connection, id: i64, report: &Report<ResearchDraft>, version: u32) 
     let value = r.equity.last().unwrap().value;
     let drawdown = max_drawdown(&r.equity);
     let warning_count = warning_count(r);
-    let members = p
-        .members()
-        .iter()
-        .map(|m| format!("{} {}", m.code, m.name))
-        .collect::<Vec<_>>()
-        .join("\n");
     let mut summary = json!({
         "capital":p.capital(),"years":p.years(),
         "member_count":p.members().len(),"covered_count":r.bars.len(),"asof":r.asof,"checked":r.checked,
@@ -131,6 +217,7 @@ fn index(c: &Connection, id: i64, report: &Report<ResearchDraft>, version: u32) 
                 .count();
             summary["allocations"] = json!(draft.allocations);
             summary["mode"] = json!(draft.mode);
+            summary["fixed_capital"] = json!(draft.fixed_capital);
             summary["plan_count"] = json!(plan_count);
             summary["trade_count"] = json!(fills);
             summary["hold_value"] = json!(balance.hold.last().context("缺少买入并持有对照")?.value);
@@ -140,12 +227,14 @@ fn index(c: &Connection, id: i64, report: &Report<ResearchDraft>, version: u32) 
     };
     c.execute(
         "INSERT INTO experiment_index(id,name,version,members,summary,years,growth,drawdown,strategy)
-         VALUES(?,?,?,?,?,?,?,?,?)",
+         VALUES(?,?,?,?,?,?,?,?,?)
+         ON CONFLICT(id) DO UPDATE SET version=excluded.version,members=excluded.members,
+            summary=excluded.summary,years=excluded.years,growth=excluded.growth,drawdown=excluded.drawdown",
         params![
             id,
             p.name(),
             version,
-            members,
+            member_list(p),
             summary.to_string(),
             p.years(),
             value / p.capital(),
@@ -153,6 +242,57 @@ fn index(c: &Connection, id: i64, report: &Report<ResearchDraft>, version: u32) 
             strategy
         ],
     )?;
+    Ok(())
+}
+
+fn replace_primary(
+    tx: &Transaction<'_>,
+    id: i64,
+    report: &Report<ResearchDraft>,
+    body: &str,
+    version: u32,
+) -> Result<()> {
+    let years = report.portfolio.years();
+    tx.execute(
+        "INSERT INTO experiment_periods
+        SELECT id,years,version,body FROM experiments JOIN experiment_index USING(id)
+        WHERE id=?1 AND years<>?2",
+        params![id, years],
+    )?;
+    tx.execute(
+        "DELETE FROM experiment_periods WHERE experiment=? AND years=?",
+        params![id, years],
+    )?;
+    tx.execute(
+        "UPDATE experiments SET comparison=?,body=? WHERE id=?",
+        params![comparison(report), body, id],
+    )?;
+    index(tx, id, report, version)
+}
+
+// Preserve the old unrestricted report while moving a saved ten-year result
+// into the catalog, comparison and detail views together.
+pub fn migrate_v9(tx: &Transaction<'_>) -> Result<()> {
+    let ids = tx
+        .prepare(
+            "SELECT i.id FROM experiment_index i JOIN experiment_periods p
+        ON p.experiment=i.id WHERE i.years=0 AND p.years=10",
+        )?
+        .query_map([], |row| row.get::<_, i64>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    for id in ids {
+        let (body, version): (String, u32) = tx.query_row(
+            "SELECT body,version FROM experiment_periods WHERE experiment=? AND years=10",
+            [id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        let report: Report<ResearchDraft> = serde_json::from_str(&body)?;
+        ensure!(
+            report.portfolio.years() == 10,
+            "实验 #{id} 的十年快照区间不符"
+        );
+        replace_primary(tx, id, &report, &body, version)?;
+    }
     Ok(())
 }
 
@@ -165,34 +305,56 @@ pub fn save(c: &Connection, report: &Report<ResearchDraft>) -> Result<i64> {
             .is_some_and(|b| b.version == EXPERIMENT_VERSION),
         "实验口径与当前版本不一致"
     );
-    let tx = c.unchecked_transaction()?;
+    let key = config_key(&report.portfolio);
+    let years = report.portfolio.years();
+    let body = serde_json::to_string(report)?;
+    // Two desktops can finish the same run together. Resolve the ID under the write lock.
+    let tx = Transaction::new_unchecked(c, TransactionBehavior::Immediate)?;
+    if let Some((id, primary)) = find(&tx, &key)? {
+        if years != primary && years != 10 {
+            tx.execute("INSERT INTO experiment_periods VALUES(?,?,?,?)
+                ON CONFLICT(experiment,years) DO UPDATE SET version=excluded.version,body=excluded.body",
+                params![id,years,EXPERIMENT_VERSION,body])?;
+            tx.commit()?;
+            return Ok(id);
+        }
+        replace_primary(&tx, id, report, &body, EXPERIMENT_VERSION)?;
+        tx.commit()?;
+        return Ok(id);
+    }
     tx.execute(
         "INSERT INTO experiments(comparison, body) VALUES(?,?)",
-        params![comparison(report), serde_json::to_string(report)?],
+        params![comparison(report), body],
     )?;
     let id = tx.last_insert_rowid();
     index(&tx, id, report, EXPERIMENT_VERSION)?;
+    tx.execute(
+        "UPDATE experiment_index SET config=? WHERE id=?",
+        params![key, id],
+    )?;
     tx.commit()?;
     Ok(id)
 }
 
 pub fn get(c: &Connection, id: i64) -> Result<Experiment> {
     let mut q = c.prepare(
-        "SELECT name,favorite,version,body
+        "SELECT id,name,favorite,version,body
          FROM experiment_index JOIN experiments USING(id) WHERE id=?",
     )?;
-    let (name, favorite, version, body): (String, bool, u32, String) = q
-        .query_row([id], |row| {
-            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
-        })
-        .optional()?
-        .with_context(|| format!("实验 #{id} 不存在或已删除"))?;
+    let mut rows = q.query([id])?;
+    read_experiment(
+        rows.next()?
+            .with_context(|| format!("实验 #{id} 不存在或已删除"))?,
+    )
+}
+
+fn read_experiment(row: &Row<'_>) -> Result<Experiment> {
     Ok(Experiment {
-        id,
-        name,
-        favorite,
-        version,
-        report: serde_json::from_str(&body)?,
+        id: row.get(0)?,
+        name: row.get(1)?,
+        favorite: row.get(2)?,
+        version: row.get(3)?,
+        report: serde_json::from_str(row.get_ref(4)?.as_str()?)?,
     })
 }
 
@@ -251,7 +413,7 @@ pub fn list(c: &mut Connection, query: Query) -> Result<Value> {
         "DESC"
     };
     let filter = "FROM experiment_index
-        WHERE (NOT ?1 OR favorite=1) AND (?2 IS NULL OR years=?2)
+        WHERE config IS NOT NULL AND (NOT ?1 OR favorite=1) AND (?2 IS NULL OR years=?2)
           AND (?3='' OR ?3=('#'||id) OR instr(lower(name), lower(?3))
                OR instr(lower(members), lower(?3)))
           AND (?4 IS NULL OR strategy=?4)";
@@ -262,7 +424,10 @@ pub fn list(c: &mut Connection, query: Query) -> Result<Value> {
         |r| r.get(0),
     )?;
     let mut q = tx.prepare(&format!(
-        "SELECT id,name,favorite,version,strategy,summary {filter}
+        "SELECT id,name,favorite,version,strategy,summary,
+          (SELECT json_extract(p.body,'$.equity[#-1].value') FROM experiment_periods p
+           WHERE p.experiment=experiment_index.id AND p.years=1 AND p.version={EXPERIMENT_VERSION}) AS year_value
+         {filter}
         ORDER BY {order} {direction}, id DESC LIMIT ?5 OFFSET ?6"
     ))?;
     let mut rows = q.query(params![
@@ -275,7 +440,11 @@ pub fn list(c: &mut Connection, query: Query) -> Result<Value> {
     ])?;
     let mut items = Vec::new();
     while let Some(row) = rows.next()? {
-        items.push(summary(row)?);
+        let mut item = summary(row)?;
+        if let Some(value) = row.get::<_, Option<f64>>("year_value")? {
+            item["year_value"] = json!(value);
+        }
+        items.push(item);
     }
     Ok(json!({"total":total,"items":items}))
 }
@@ -344,6 +513,19 @@ mod tests {
     use crate::store;
 
     #[test]
+    fn fixed_capital_separates_experiment_keys_without_invalidating_old_reports() {
+        let mut raw =
+            json!({"name":"旧实验","capital":200000.0,"members":[],"allocations":{},"mode":"full"});
+        let key = |raw: &Value| config_key(&serde_json::from_value(raw.clone()).unwrap());
+        let original = key(&raw);
+        assert!(!original.contains("fixed_capital"));
+        raw["fixed_capital"] = json!(false);
+        assert_eq!(key(&raw), original);
+        raw["fixed_capital"] = json!(true);
+        assert_ne!(key(&raw), original);
+    }
+
+    #[test]
     fn v3_and_v4_migrations_preserve_reports_and_catalog_edits() -> Result<()> {
         let path = std::env::temp_dir().join(format!("experiment-v4-{}.db", std::process::id()));
         store::init(&path)?;
@@ -407,7 +589,7 @@ mod tests {
         let mut c = store::db(&path)?;
         assert_eq!(
             c.query_row("PRAGMA user_version", [], |r| r.get::<_, u32>(0))?,
-            7
+            9
         );
         let original = get(&c, 10)?;
         assert_eq!(original.name, "展示名");
@@ -442,7 +624,8 @@ mod tests {
             &mut c,
             serde_json::from_value(json!({"offset":0,"limit":2}))?,
         )?;
-        assert_eq!(page["total"], 4);
+        assert_eq!(page["total"], 1);
+        assert_eq!(page["items"][0]["favorite"], true);
         assert_eq!(page["items"][0]["id"], 30);
         assert_eq!(serde_json::to_value(store::list(&c)?)?, portfolios);
         drop(c);

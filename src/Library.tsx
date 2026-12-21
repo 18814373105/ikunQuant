@@ -823,7 +823,7 @@ function PortfolioDetail({
           <CardFooter className="gap-2 text-sm text-muted-foreground">
             {loading && <Spinner aria-label="日线更新中" />}
             <span>
-              前复权日线 ·{" "}
+              等比前复权日线 ·{" "}
               {asofs.length
                 ? asofs.join(" / ")
                 : loading

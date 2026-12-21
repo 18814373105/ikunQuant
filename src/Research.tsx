@@ -19,15 +19,15 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Button } from "@/components/ui/button";
 import {
   ChartNoAxesCombined,
-  ChevronRight,
   Info,
   History,
   SlidersHorizontal,
+  RefreshCw,
   Plus,
 } from "lucide-react";
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { MonthlyTrades, SkippedTrades } from "./ResearchTrades";
-import { versionLabel, versionDescription } from "./experimentMetrics";
+import { EXPERIMENT_VERSION, versionLabel, versionDescription } from "./experimentMetrics";
 import { Card, CardContent } from "@/components/ui/card";
 
 import { cn } from "cn";
@@ -40,10 +40,9 @@ import { TradeReview } from "./TradeReview";
 import { allocationsFor } from "./allocation";
 import { AllocationPanel } from "./BalanceFields";
 import { BalanceReport } from "./BalanceReport";
-import { ResearchConfig, SelectMembers } from "./ResearchConfig";
+import { ResearchConfig, SelectMembers, YearOptions } from "./ResearchConfig";
 import { PanelHead, Sheet } from "./Sheets";
 import {
-  color,
   money,
   pnl,
   sameDraft,
@@ -55,13 +54,8 @@ import {
   strategyOf,
   type Member,
 } from "./types";
-import { compareTrades, memberPerformance, type TradeSort } from "./tradeSort";
-
-type PerformanceColumn = "count" | "profit";
-type PerformanceSort = {
-  column: PerformanceColumn;
-  direction: "ascending" | "descending";
-};
+import { compareTrades, type TradeSort } from "./tradeSort";
+import { MemberPerformance, useMemberPerformance } from "./MemberPerformance";
 
 export function Research({
   draft,
@@ -72,6 +66,7 @@ export function Research({
   run,
   newDraft,
   history,
+  record,
   create,
   compareAction,
   universe,
@@ -83,7 +78,8 @@ export function Research({
   experiment: Experiment | null;
   switchStrategy: () => void;
   running: boolean;
-  run: () => void;
+  run: (years?: number, reuse?: boolean) => void;
+  record: boolean;
   newDraft: () => void;
   history: () => void;
   create: () => void;
@@ -122,12 +118,12 @@ export function Research({
             disabled={running}
           >
             <SlidersHorizontal data-icon="inline-start" />
-            {expanded ? "查看上次结果" : "调整参数"}
+            {record ? "恢复草稿" : expanded ? "查看上次结果" : "调整参数"}
           </Button>
         )}
         <Button variant="outline" size="sm" onClick={history}>
           <History data-icon="inline-start" />
-          载入实验
+          {record ? "返回实验记录" : "载入实验"}
         </Button>
         <Button variant="outline" size="sm" onClick={newDraft}>
           <Plus data-icon="inline-start" />
@@ -146,15 +142,16 @@ export function Research({
             draft={draft}
             configure={configure}
             switchStrategy={switchStrategy}
-            run={run}
+            run={() => run()}
             running={running}
           />
         )}
         {!expanded && experiment ? (
           <Results
-            key={experiment.id}
+            key={experiment.id + "/" + experiment.report.portfolio.years + "/" + experiment.report.checked}
             experiment={experiment}
             compareAction={compareAction}
+            run={run}
             draft={draft}
             configure={configure}
             create={create}
@@ -239,6 +236,7 @@ export function Research({
 
 function Results({
   experiment,
+  run,
   compareAction,
   draft,
   configure,
@@ -246,6 +244,7 @@ function Results({
   running,
 }: {
   experiment: Experiment;
+  run: (years: number, reuse?: boolean) => void;
   compareAction: ReactNode;
   draft: ResearchDraft;
   configure: (draft: ResearchDraft) => void;
@@ -274,11 +273,11 @@ function Results({
             {experiment.name}
           </h3>
           <p className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
-            <Badge variant={experiment.version === 1 ? "warning" : "secondary"}>
+            <Badge variant={experiment.version < EXPERIMENT_VERSION ? "warning" : "secondary"}>
               {versionLabel(experiment.version)}
             </Badge>
             #{experiment.id} · {strategyLabels[strategyOf(saved)]} ·{" "}
-            {saved.years} 年 · {saved.members.length} 只标的 ·{" "}
+            {saved.members.length} 只标的 ·{" "}
             {money(saved.capital)} 元
           </p>
         </div>
@@ -291,6 +290,41 @@ function Results({
           </Button>
         </div>
       </div>
+      <div className="flex flex-wrap items-center gap-3">
+        <span className="text-sm font-medium">回测区间</span>
+        <YearOptions
+          years={saved.years}
+          change={run}
+          disabled={outdated || running}
+        />
+        <Button
+          variant="outline"
+          size="sm"
+          disabled={outdated || running}
+          title="按当前算法重新计算并更新此区间"
+          onClick={() => run(saved.years || 10, false)}
+        >
+          {running ? (
+            <Spinner data-icon="inline-start" />
+          ) : (
+            <RefreshCw data-icon="inline-start" />
+          )}
+          刷新
+        </Button>
+        <span className="text-xs text-muted-foreground">
+          {r.equity[0]?.date} 至 {r.asof} · 计算于 {r.checked.slice(0, 16).replace("T", " ")}
+        </span>
+      </div>
+      {experiment.version < EXPERIMENT_VERSION && (
+        <Alert variant="warning">
+          <Info />
+          <AlertDescription>
+            {!saved.years
+              ? "这是旧版历史报告。点击「刷新」按等比前复权重算近 10 年，原报告会保留。"
+              : "这是旧版快照。点击「刷新」按等比前复权重算当前区间。"}
+          </AlertDescription>
+        </Alert>
+      )}
       {missing.length > 0 && (
         <Alert variant="warning">
           <Info />
@@ -326,7 +360,7 @@ function Results({
       ) : (
         <ReversalReport
           r={r}
-          seriesName={experiment.name}
+          seriesName="日线反转"
           version={experiment.version}
         />
       )}
@@ -334,7 +368,7 @@ function Results({
   );
 }
 
-export function ReversalReport({
+export const ReversalReport = memo(function ReversalReport({
   r,
   seriesName,
   version,
@@ -353,28 +387,10 @@ export function ReversalReport({
     column: "买入日期",
     ascending: false,
   });
-  const [order, setOrder] = useState<PerformanceSort | null>(null);
+  const performance = useMemberPerformance(r);
   const [view, setView] = useState("overview");
   const tradesTab = useRef<HTMLButtonElement>(null);
   const [historyCode, openHistory] = useState("");
-  const list = useMemo(() => {
-    const items = memberPerformance(r);
-    if (!order) return items;
-    const sign = order.direction === "ascending" ? 1 : -1;
-    return items.sort((a, b) => sign * (a[order.column] - b[order.column]));
-  }, [r, order]);
-  const performanceHeader = (column: PerformanceColumn, label: string) => ({
-    label,
-    direction: order?.column === column ? order.direction : undefined,
-    sort: () =>
-      setOrder((old) => ({
-        column,
-        direction:
-          old?.column === column && old.direction === "descending"
-            ? "ascending"
-            : "descending",
-      })),
-  });
   const trades = useMemo(
     () =>
       r.trades
@@ -448,7 +464,7 @@ export function ReversalReport({
               <StockPicker
                 label="复盘标的"
                 code={code}
-                members={list}
+                members={performance.list}
                 select={select}
               />
             )}
@@ -473,47 +489,7 @@ export function ReversalReport({
             <ReportStats report={r} version={version} />
           </TabsContent>
           <TabsContent value="performance" className="min-w-0">
-            <Card>
-              <PanelHead title="个股贡献">
-                <Badge variant="secondary">{list.length} 只标的</Badge>
-              </PanelHead>
-              <CardContent className="flex min-w-0 flex-col gap-3">
-                <ScrollArea className="**:data-[slot=scroll-area-viewport]:max-h-128 **:data-[slot=table-container]:overflow-visible">
-                  <Sheet
-                    label="个股贡献"
-                    columns={[
-                      "标的",
-                      performanceHeader("count", "开仓次数"),
-                      performanceHeader("profit", "盈亏 / 元"),
-                      "操作",
-                    ]}
-                  >
-                    {list.map((m) => (
-                      <TableRow key={m.code}>
-                        <TableCell>
-                          <div className="font-medium">{m.name}</div>
-                          <div className="text-muted-foreground">{m.code}</div>
-                        </TableCell>
-                        <TableCell>{m.count}</TableCell>
-                        <TableCell className={color(m.profit)}>
-                          {money(m.profit)}
-                        </TableCell>
-                        <TableCell>
-                          <Button
-                            variant="ghost"
-                            size="sm"
-                            aria-label={"复盘 " + m.name}
-                            onClick={() => review(m.code)}
-                          >
-                            复盘 <ChevronRight data-icon="inline-end" />
-                          </Button>
-                        </TableCell>
-                      </TableRow>
-                    ))}
-                  </Sheet>
-                </ScrollArea>
-              </CardContent>
-            </Card>
+            <MemberPerformance {...performance} review={review} />
           </TabsContent>
           <TabsContent value="trades" className="min-w-0">
             <Card id="stockPane">
@@ -548,7 +524,7 @@ export function ReversalReport({
       )}
     </>
   );
-}
+});
 
 function ReportStats({ report, version }: { report: Report; version: number }) {
   const closed = report.trades.filter((trade) => trade.sold);
@@ -578,6 +554,13 @@ function ReportStats({ report, version }: { report: Report; version: number }) {
             )}
           </div>
           <p>{versionDescription(version)}</p>
+          {report.hold?.length && (
+            <p>
+              买入并持有按初始资金等分，每只最多投入
+              {" "}{money(Math.min(report.portfolio.capital / report.portfolio.members.length, report.portfolio.cap))} 元。
+              各标的在首个可买入的开盘按整手建仓，余款留作现金，持有至期末，不再调仓。
+            </p>
+          )}
           <p>
             累计收益率以初始资金为基准。年化按首末估值日的日历天数折算，单日不计算。
           </p>

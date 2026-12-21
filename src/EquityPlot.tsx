@@ -1,5 +1,18 @@
-import { useId, useMemo, useRef } from "react";
 import {
+  createContext,
+  memo,
+  useCallback,
+  useContext,
+  useId,
+  useMemo,
+  useRef,
+} from "react";
+import {
+  DefaultZIndexes,
+  ZIndexLayer,
+  usePlotArea,
+  useXAxisScale,
+  useYAxisScale,
   Area,
   AreaChart,
   CartesianGrid,
@@ -16,7 +29,7 @@ import {
   ChartTooltipContent,
   type ChartConfig,
 } from "@/components/ui/chart";
-import { drawdownPercent, type drawdown } from "./experimentMetrics";
+import { dateTicks, drawdownPercent, type drawdown } from "./experimentMetrics";
 import { Button } from "@/components/ui/button";
 import { CardFooter } from "@/components/ui/card";
 import { Slider } from "@/components/ui/slider";
@@ -26,48 +39,148 @@ import { signed } from "./Sheets";
 const config = {
   strategy: { label: "组合权益", color: "var(--primary)" },
   benchmark: { label: "基准指数", color: "var(--warning)" },
+  passive: { label: "买入并持有", color: "var(--negative)" },
   loss: { label: "回撤", color: "var(--muted-foreground)" },
 } satisfies ChartConfig;
 
 type Episode = ReturnType<typeof drawdown>;
 const tick = { fill: "var(--muted-foreground)", fontSize: 12 };
 
-export function EquityPlot({
-  points,
-  capital,
-  percent = false,
-  benchmark,
-  indexName,
-  episode,
-  focused,
-  index,
-  onLock,
-  onHover,
-}: {
+type ChartProps = {
   points: Point[];
   capital: number;
   percent?: boolean;
   benchmark?: (number | null)[];
+  passive?: (number | null)[];
   indexName?: string;
   episode?: Episode;
   focused?: boolean;
-  index: number;
   onLock: (index: number) => void;
   onHover: (index: number | null) => void;
-}) {
-  const gradient = useId();
+};
+
+const CursorIndex = createContext(0);
+
+export function EquityPlot({ index, ...props }: ChartProps & { index: number }) {
+  const { points, episode, onLock, onHover } = props;
   const slider = useRef<HTMLSpanElement>(null);
+  const lock = useCallback(
+    (i: number) => {
+      onLock(i);
+      slider.current
+        ?.querySelector<HTMLElement>('[data-slot="slider-thumb"]')
+        ?.focus({ preventScroll: true });
+    },
+    [onLock],
+  );
+
+  return (
+    <div className="equityPlot flex min-h-32 min-w-0 flex-auto flex-col">
+      <CursorIndex.Provider value={index}>
+        <EquityCharts {...props} onLock={lock} />
+      </CursorIndex.Provider>
+      {!episode && points.length > 1 && (
+        <div className="px-4 py-2">
+          <Slider
+            ref={slider}
+            min={1}
+            max={points.length}
+            value={[index + 1]}
+            onValueChange={([day]) => {
+              onHover(null);
+              onLock(day - 1);
+            }}
+            aria-label="组合权益日期，左右键逐日移动"
+            aria-valuetext={
+              points[index].date + "，权益 " + money(points[index].value) + " 元"
+            }
+          />
+        </div>
+      )}
+    </div>
+  );
+}
+
+// Keep pointer updates out of the full series and axis layout.
+function Cursor({
+  data,
+  loss = false,
+}: {
+  data: { date: string; strategy: number; loss?: number }[];
+  loss?: boolean;
+}) {
+  const point = data[useContext(CursorIndex)];
+  const plot = usePlotArea();
+  const x = useXAxisScale()?.(point.date);
+  const y = useYAxisScale()?.(loss ? point.loss : point.strategy);
+  if (!plot || x == null || y == null) return null;
+
+  return (
+    <ZIndexLayer zIndex={DefaultZIndexes.cursorLine}>
+      {!loss && (
+        <line
+          x1={x}
+          x2={x}
+          y1={plot.y}
+          y2={plot.y + plot.height}
+          stroke="var(--muted-foreground)"
+          strokeOpacity={0.5}
+          pointerEvents="none"
+        />
+      )}
+      <circle
+        cx={x}
+        cy={y}
+        r={loss ? 3 : 4}
+        fill={loss ? "var(--color-loss)" : "var(--color-strategy)"}
+        stroke={loss ? "none" : "var(--card)"}
+        strokeWidth={2}
+        pointerEvents="none"
+      />
+    </ZIndexLayer>
+  );
+}
+
+function DrawdownLabel({ daily }: { daily: number[] }) {
+  const index = useContext(CursorIndex);
+  const loss = daily[index];
+  const prior = daily[Math.max(0, index - 1)];
+  const direction = !loss
+    ? prior
+      ? "已收复前高"
+      : "处于前高"
+    : loss > prior
+      ? "回撤扩大"
+      : loss < prior
+        ? "回撤收窄"
+        : "回撤持平";
+  return <>{drawdownPercent(loss)} · {direction}</>;
+}
+
+const EquityCharts = memo(function EquityCharts({
+  points,
+  capital,
+  percent = false,
+  benchmark,
+  passive,
+  indexName,
+  episode,
+  focused,
+  onLock,
+  onHover,
+}: ChartProps) {
+  const gradient = useId();
   const data = useMemo(
     () =>
       points.map((p, i) => ({
         date: p.date,
         strategy: percent ? (p.value / capital - 1) * 100 : p.value,
         benchmark: benchmark?.[i],
+        passive: passive?.[i],
         loss: episode && -100 * episode.daily[i],
       })),
-    [points, capital, percent, benchmark, episode],
+    [points, capital, percent, benchmark, passive, episode],
   );
-  const current = data[index];
   const baseline = percent ? 0 : capital;
   const isLong =
     Date.parse(points.at(-1)!.date) - Date.parse(points[0].date) >
@@ -96,26 +209,12 @@ export function EquityPlot({
     onClick: ({ activeIndex }: { activeIndex: unknown }) => {
       if (activeIndex != null && data[Number(activeIndex)]) {
         onLock(Number(activeIndex));
-        slider.current
-          ?.querySelector<HTMLElement>('[data-slot="slider-thumb"]')
-          ?.focus({ preventScroll: true });
       }
     },
     onMouseLeave: () => onHover(null),
   };
-  const loss = episode?.daily[index] ?? 0;
-  const prior = episode?.daily[Math.max(0, index - 1)] ?? 0;
-  const direction = !loss
-    ? prior
-      ? "已收复前高"
-      : "处于前高"
-    : loss > prior
-      ? "回撤扩大"
-      : loss < prior
-        ? "回撤收窄"
-        : "回撤持平";
   return (
-    <div className="equityPlot flex min-h-32 min-w-0 flex-auto flex-col">
+    <>
       <div
         className={
           episode ? "relative h-52 shrink-0" : "relative min-h-32 flex-1"
@@ -139,6 +238,7 @@ export function EquityPlot({
             <CartesianGrid vertical={false} />
             <XAxis
               dataKey="date"
+              ticks={dateTicks(points)}
               tick={tick}
               axisLine={false}
               tickLine={false}
@@ -192,11 +292,9 @@ export function EquityPlot({
                   formatter={(v, name) => (
                     <div className="flex w-full items-center justify-between gap-4">
                       <span className="text-muted-foreground">
-                        {name === "benchmark"
-                          ? indexName
-                          : percent
-                            ? "组合收益率"
-                            : "组合权益"}
+                        {name === "passive" ? "买入并持有"
+                          : name === "benchmark" ? indexName
+                          : percent ? "组合收益率" : "组合权益"}
                       </span>
                       <strong>{valueLabel(Number(v))}</strong>
                     </div>
@@ -215,6 +313,17 @@ export function EquityPlot({
               fill={`url(#${gradient})`}
               fillOpacity={1}
             />
+            {passive && (
+              <Line
+                type="linear"
+                dataKey="passive"
+                stroke="var(--color-passive)"
+                strokeDasharray="6 3"
+                dot={false}
+                isAnimationActive={false}
+                strokeWidth={1.8}
+              />
+            )}
             {benchmark && (
               <Line
                 type="linear"
@@ -235,19 +344,7 @@ export function EquityPlot({
                 stroke="var(--card)"
               />
             ))}
-            <ReferenceLine
-              x={current.date}
-              stroke="var(--muted-foreground)"
-              strokeOpacity={0.5}
-            />
-            <ReferenceDot
-              x={current.date}
-              y={current.strategy}
-              r={4}
-              fill="var(--color-strategy)"
-              stroke="var(--card)"
-              strokeWidth={2}
-            />
+            <Cursor data={data} />
           </AreaChart>
         </ChartContainer>
       </div>
@@ -256,7 +353,7 @@ export function EquityPlot({
           <div className="flex items-center gap-3 px-4 pt-2 text-xs">
             <span className="text-muted-foreground">回撤</span>
             <span className="text-muted-foreground">
-              {drawdownPercent(loss)} · {direction}
+              <DrawdownLabel daily={episode.daily} />
             </span>
           </div>
           <ChartContainer
@@ -287,13 +384,7 @@ export function EquityPlot({
                 dot={false}
               />
               <ChartTooltip content={() => null} cursor={false} />
-              <ReferenceDot
-                x={current.date}
-                y={current.loss}
-                r={3}
-                fill="var(--color-loss)"
-                stroke="none"
-              />
+              <Cursor data={data} loss />
               {!!episode.depth && (
                 <ReferenceDot
                   x={data[episode.trough].date}
@@ -307,27 +398,9 @@ export function EquityPlot({
           </ChartContainer>
         </>
       )}
-      {!episode && data.length > 1 && (
-        <div className="px-4 py-2">
-          <Slider
-            ref={slider}
-            min={1}
-            max={data.length}
-            value={[index + 1]}
-            onValueChange={([day]) => {
-              onHover(null);
-              onLock(day - 1);
-            }}
-            aria-label="组合权益日期，左右键逐日移动"
-            aria-valuetext={
-              current.date + "，权益 " + money(points[index].value) + " 元"
-            }
-          />
-        </div>
-      )}
-    </div>
+    </>
   );
-}
+});
 
 export function EquityReadout({
   point,
@@ -348,9 +421,13 @@ export function EquityReadout({
           </Button>
         )}
       </div>
-      <span className="text-muted-foreground">
-        权益 ¥{money(point.value)}　现金 ¥{money(point.cash)}
-      </span>
+      <div className="flex flex-wrap gap-x-4 gap-y-1 text-muted-foreground tabular-nums">
+        <span>权益 ¥{money(point.value)}</span>
+        <span>可用现金 ¥{money(point.cash)}</span>
+        {!!point.receivable && <span>应收红利 ¥{money(point.receivable)}</span>}
+        {!!point.dividends_paid && <span>累计派息（税前） ¥{money(point.dividends_paid)}</span>}
+        {!!point.dividend_tax && <span>累计红利税 ¥{money(point.dividend_tax)}</span>}
+      </div>
     </CardFooter>
   );
 }

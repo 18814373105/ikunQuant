@@ -32,12 +32,12 @@ export function useSpotQuotes(codes: string[]): SpotFeed {
       lastRequest = 0;
     setQuotes({});
     setStatus("");
+    if (!key) return;
     async function update(force: boolean) {
       if (document.hidden || !active) return;
       const time = Date.now();
       setNow(time);
       if (
-        !key ||
         pending ||
         (!force && time - lastRequest < (session(time) ? 5000 : 300000))
       )

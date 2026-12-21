@@ -56,10 +56,7 @@ pub fn load(http: &Client, asof: &str) -> Result<Arc<Signals>> {
             let mut bytes = Vec::new();
             file.read_to_end(&mut bytes)?;
             let days = Arc::new(signals(&bytes)?);
-            ensure!(
-                days.contains_key(asof),
-                "通达信缺少 {asof} 的上证指数涨跌家数"
-            );
+            ensure!(!days.is_empty(), "通达信日线包没有有效的涨跌家数");
             *cache = Some(days.clone());
             return Ok(days);
         }

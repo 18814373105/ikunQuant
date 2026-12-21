@@ -89,7 +89,11 @@ export function CompareAction({
           )
         }
       >
-        {checked ? <X /> : <Plus />}
+        {checked ? (
+          <X data-icon="inline-start" />
+        ) : (
+          <Plus data-icon="inline-start" />
+        )}
         {checked ? "移出对比" : full ? "对比已满" : "加入对比"}
       </Toggle>
       {selected.length > 0 && (
@@ -324,7 +328,7 @@ export function ExperimentActions({
                   删除实验 #{item.id}「{item.name}」？
                 </AlertDialogTitle>
                 <AlertDialogDescription>
-                  将从共享服务永久删除这份实验的配置、收益曲线和成交记录。
+                  将从共享服务永久删除这份实验的配置和所有回测区间的收益曲线、成交记录。
                 </AlertDialogDescription>
               </AlertDialogHeader>
               {error && <RequestError title="删除实验失败" error={error} />}

@@ -164,6 +164,9 @@
   --font-sans:
     -apple-system, BlinkMacSystemFont, "Helvetica Neue", "Segoe UI",
     "PingFang SC", "Microsoft YaHei", sans-serif;
+  --font-control:
+    -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei UI",
+    "Microsoft YaHei", sans-serif;
 }
 @layer base {
   body {
@@ -182,13 +185,56 @@
   }
 }
 
+/* Changing the layout width on every animation frame redraws all charts. */
+[data-slot="sidebar-gap"],
+[data-slot="sidebar-container"] {
+  transition: none;
+}
 [data-slot="sidebar-inner"] {
   background: var(--sidebar);
 }
-.brand-symbol svg {
-  width: 23px;
-  height: 23px;
-  stroke-width: 2.25;
+header.sticky,
+[data-slot="sidebar-header"] {
+  -webkit-app-region: drag;
+  app-region: drag;
+}
+header.sticky :is(button, a, input, select, textarea, [role="button"]),
+[data-slot="sidebar-header"] button {
+  -webkit-app-region: no-drag;
+  app-region: no-drag;
+}
+[data-window-action="close"]:hover {
+  background: color-mix(in oklab, var(--destructive) 12%, transparent);
+  color: var(--destructive);
+}
+@media (forced-colors: none) {
+  ::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+  }
+  ::-webkit-scrollbar-button {
+    display: none;
+  }
+  ::-webkit-scrollbar-corner {
+    background: transparent;
+  }
+  [data-slot="scroll-area-scrollbar"] {
+    border: 0;
+  }
+  ::-webkit-scrollbar-thumb,
+  [data-slot="scroll-area-thumb"] {
+    border: 2px solid transparent;
+    border-radius: 999px;
+    background: color-mix(in srgb, var(--muted-foreground) 26%, transparent) padding-box;
+  }
+  :hover::-webkit-scrollbar-thumb,
+  :where([data-slot="scroll-area"]):hover [data-slot="scroll-area-thumb"] {
+    background-color: color-mix(in srgb, var(--muted-foreground) 48%, transparent);
+  }
+  ::-webkit-scrollbar-thumb:hover,
+  [data-slot="scroll-area-thumb"]:hover {
+    background-color: var(--muted-foreground);
+  }
 }
 .desktop-nav {
   padding: 8px 12px;
@@ -197,9 +243,7 @@
 [data-collapsible="icon"] [data-slot="sidebar-group-label"] {
   display: none;
 }
-[data-collapsible="icon"] .nav-link span,
-[data-collapsible="icon"] [data-slot="sidebar-header"] .quick-find span,
-[data-collapsible="icon"] kbd {
+[data-collapsible="icon"] .nav-link span {
   position: absolute;
   clip-path: inset(50%);
   width: 1px;
@@ -231,15 +275,9 @@
 [data-slot="alert-dialog-content"] {
   background: var(--card);
 }
-[data-collapsible="icon"] [data-slot="sidebar-header"],
 [data-collapsible="icon"] [data-slot="sidebar-footer"] {
   align-items: center;
   padding-inline: 12px;
-}
-[data-collapsible="icon"]
-  [data-slot="sidebar-header"]
-  [data-slot="sidebar-menu-button"]:first-child {
-  gap: 12px;
 }
 [data-collapsible="icon"]
   [data-slot="sidebar-footer"]
@@ -251,18 +289,6 @@
   font-size: var(--text-xs);
   letter-spacing: 0.04em;
   margin-bottom: 3px;
-}
-.quick-find {
-  background: var(--muted);
-  color: var(--muted-foreground);
-  height: 32px;
-  font-size: var(--text-sm);
-  border: 1px solid var(--border);
-}
-.quick-find kbd {
-  background: var(--card);
-  border: 1px solid var(--border);
-  font-size: var(--text-xs);
 }
 .nav-link {
   gap: 10px;
@@ -295,6 +321,20 @@
 }
 .body-area {
   container: main / inline-size;
+}
+:is([data-view="research"], [data-view="experiment"]) .body-area {
+  scrollbar-gutter: stable;
+}
+/* Keep the measured width so switching tabs does not rebuild the chart. */
+.balance-chart-panel[data-state="inactive"] {
+  position: absolute;
+  inset-inline: 0;
+  height: 0;
+  overflow: clip;
+  visibility: hidden;
+}
+.body-area.scrolling .recharts-wrapper {
+  pointer-events: none;
 }
 [data-slot="table-header"] [data-slot="table-head"] {
   background: var(--background);

@@ -1,13 +1,19 @@
-use crate::model::{clean_code, Bar};
+use crate::model::{clean_code, Bar, DraftMember};
 use anyhow::{anyhow, bail, ensure, Context, Result};
 use chrono::{Days, NaiveDate};
 use reqwest::blocking::Client;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::{collections::BTreeMap, time::Duration};
+use std::{
+    collections::BTreeMap,
+    sync::Mutex,
+    time::{Duration, Instant},
+};
 mod sina;
 
-fn is_index(s: &str) -> bool {
+pub const HISTORY_START: NaiveDate = NaiveDate::from_ymd_opt(1990, 1, 1).unwrap();
+
+pub(crate) fn is_index(s: &str) -> bool {
     matches!(s, "sh000001" | "sh000300")
 }
 
@@ -16,13 +22,26 @@ pub struct QuoteSet {
     pub symbol: String,
     pub name: String,
     pub source: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub latest_ex_date: Option<String>,
     #[serde(default)]
     pub invalid_days: Vec<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub actions: BTreeMap<String, Distribution>,
     pub from: String,
     pub through: String,
     pub bars: Vec<Bar>,
 }
 impl QuoteSet {
+    pub fn into_ratio(mut self, client: &Client) -> Result<Self> {
+        if !is_index(&self.symbol) {
+            self.latest_ex_date =
+                sina::adjust(client, &self.symbol, &mut self.bars).context("无法计算等比前复权")?;
+            self.actions.clear();
+        }
+        Ok(self)
+    }
+
     pub fn retains_history(&self, old: &Self) -> bool {
         self.from <= old.from
             && self.through >= old.through
@@ -57,12 +76,56 @@ pub fn symbol(code: &str) -> Result<String> {
     };
     Ok(format!("{exchange}{code}"))
 }
+pub fn search_stocks(keyword: &str) -> Result<Vec<DraftMember>> {
+    let keyword = keyword.trim();
+    ensure!(
+        !keyword.is_empty() && keyword.chars().count() <= 40,
+        "请输入 1–40 个字符的证券名称或代码"
+    );
+    let data: Value = client()?
+        .get("https://searchapi.eastmoney.com/api/suggest/get")
+        .query(&[("type", "14"), ("count", "30"), ("input", keyword)])
+        .timeout(Duration::from_secs(5))
+        .send()?
+        .error_for_status()?
+        .json()?;
+    search_results(&data["QuotationCodeTable"])
+}
+
+fn search_results(table: &Value) -> Result<Vec<DraftMember>> {
+    ensure!(table["Status"] == 0, "证券搜索服务暂不可用");
+    if table["Data"].is_null() && table["TotalCount"] == 0 {
+        return Ok(Vec::new());
+    }
+    let rows = table["Data"].as_array().context("证券搜索结果格式异常")?;
+    let mut stocks = Vec::new();
+    for row in rows {
+        let (Some(code), Some(name)) = (row["Code"].as_str(), row["Name"].as_str()) else {
+            continue;
+        };
+        let supported = match row["SecurityTypeName"].as_str() {
+            Some("沪A" | "深A" | "科创板") => true,
+            Some("基金") => name.contains("ETF"),
+            _ => false,
+        };
+        if !supported || name.trim().is_empty() || symbol(code).is_err() {
+            continue;
+        }
+        stocks.push(DraftMember {
+            code: code.into(),
+            name: name.trim().into(),
+        });
+    }
+    Ok(stocks)
+}
+
 fn valid(b: &Bar) -> bool {
     [b.open, b.high, b.low, b.close]
         .iter()
         .all(|n| n.is_finite() && *n > 0.)
-        && b.volume.is_finite()
-        && b.volume >= 0.
+        && b.low <= b.open.min(b.close)
+        && b.high >= b.open.max(b.close)
+        && NaiveDate::parse_from_str(&b.date, "%Y-%m-%d").is_ok()
         && b.high >= b.low
         && NaiveDate::parse_from_str(&b.date, "%Y-%m-%d").is_ok()
 }
@@ -77,67 +140,50 @@ fn parse(fields: &[&str]) -> Result<Bar> {
         volume: fields[5].parse()?,
     })
 }
-// Tencent can return only "day" for an ETF without any adjustments.
-// Accept that series only with a matching, identity-only forward factor history.
-fn identity_history(body: &str, symbol: &str) -> Result<()> {
-    let data = sina::factor_data(body, symbol)?;
-    ensure!(
-        data["total"] == 1 && data["data"][0]["f"] == "1",
-        "未确认该 ETF 的前复权因子恒为 1"
-    );
-    Ok(())
-}
-
-fn tencent(
+fn tencent_unadjusted(
     c: &Client,
     s: &str,
-    start: &str,
-    end: &str,
-    verified: &mut bool,
+    mut start: NaiveDate,
+    end: NaiveDate,
 ) -> Result<(String, Vec<Bar>)> {
-    let data: Value = c
-        .get("https://web.ifzq.gtimg.cn/appstock/app/fqkline/get")
-        .query(&[("param", format!("{s},day,{start},{end},640,qfq"))])
-        .send()?
-        .error_for_status()?
-        .json()?;
-    tencent_payload(&data, s, || {
-        if !*verified {
-            identity_history(&sina::factors(c, s)?, s)?;
-            *verified = true;
-        }
-        Ok(())
-    })
+    let mut bars = Vec::new();
+    let mut name = String::new();
+    while start <= end {
+        // Even a full two-year page has fewer trading days than the 640-row limit.
+        let to = (start + Days::new(710)).min(end);
+        let data: Value = c
+            .get("https://web.ifzq.gtimg.cn/appstock/app/fqkline/get")
+            .query(&[("param", format!("{s},day,{start},{to},640,"))])
+            .send()?
+            .error_for_status()?
+            .json()?;
+        let item = &data["data"][s];
+        ensure!(
+            data["code"] == 0 && item["qt"][s][2] == s[2..],
+            "腾讯未复权证券代码不符"
+        );
+        let rows = item["day"].as_array().context("腾讯缺少未复权日线")?;
+        name = item["qt"][s][1].as_str().unwrap_or("").into();
+        let page = tencent_bars(rows)?;
+        ensure!(
+            page.first().is_none_or(|b| b.date >= start.to_string())
+                && page.last().is_none_or(|b| b.date <= to.to_string()),
+            "腾讯未复权日线超出请求区间"
+        );
+        bars.extend(page);
+        start = to + Days::new(1);
+    }
+    Ok((name, bars))
 }
-fn tencent_payload(
-    data: &Value,
-    s: &str,
-    verify: impl FnOnce() -> Result<()>,
-) -> Result<(String, Vec<Bar>)> {
-    let item = &data["data"][s];
-    let name = item["qt"][s][1].as_str().unwrap_or("").to_string();
-    let raw = if let Some(rows) = item["qfqday"].as_array() {
-        rows
-    } else {
-        let rows = item["day"].as_array().context("腾讯未返回日线")?;
-        if !is_index(s) {
-            ensure!(
-                (s.starts_with("sz159") || s.starts_with("sh5"))
-                    && name.contains("ETF")
-                    && item["qt"][s][2] == s[2..],
-                "腾讯未返回前复权序列"
-            );
-            verify().context("腾讯仅返回普通日线，无法确认 ETF 无复权调整")?;
-        }
-        rows
-    };
+
+fn tencent_bars(raw: &[Value]) -> Result<Vec<Bar>> {
     let mut bars = vec![];
     for row in raw {
         let v = row.as_array().context("腾讯日线格式异常")?;
         let f: Vec<_> = v.iter().take(6).map(|x| x.as_str().unwrap_or("")).collect();
         bars.push(parse(&f)?)
     }
-    Ok((name, bars))
+    Ok(bars)
 }
 fn east(c: &Client, s: &str, start: &str, end: &str) -> Result<(String, Vec<Bar>)> {
     let secid = format!("{}.{}", if s.starts_with("sh") { 1 } else { 0 }, &s[2..]);
@@ -146,7 +192,7 @@ fn east(c: &Client, s: &str, start: &str, end: &str) -> Result<(String, Vec<Bar>
         .query(&[
             ("secid", secid.as_str()),
             ("klt", "101"),
-            ("fqt", "1"),
+            ("fqt", "0"),
             ("beg", &start.replace('-', "")),
             ("end", &end.replace('-', "")),
             ("fields1", "f1,f2,f3,f4,f5,f6"),
@@ -159,7 +205,7 @@ fn east(c: &Client, s: &str, start: &str, end: &str) -> Result<(String, Vec<Bar>
     ensure!(item["code"].as_str() == Some(&s[2..]), "东财证券代码不符");
     let bars = item["klines"]
         .as_array()
-        .context("东财未返回前复权日线")?
+        .context("东财未返回日线")?
         .iter()
         .map(|v| {
             parse(
@@ -172,30 +218,404 @@ fn east(c: &Client, s: &str, start: &str, end: &str) -> Result<(String, Vec<Bar>
         .collect::<Result<Vec<_>>>()?;
     Ok((item["name"].as_str().unwrap_or("").into(), bars))
 }
-/// Full chart history is read-only. Forward-adjusted older bars may be negative.
-pub fn stock_history(code: &str, end: NaiveDate) -> Result<Vec<Bar>> {
-    let symbol = symbol(code)?;
-    let end = end
-        .min(crate::service::close_cutoff(crate::model::now()))
-        .to_string();
-    let (_, bars) =
-        east(&client()?, &symbol, "1990-01-01", &end).context("读取完整前复权日线失败")?;
-    let mut history = BTreeMap::new();
-    for bar in bars {
-        if bar.date <= end
-            && NaiveDate::parse_from_str(&bar.date, "%Y-%m-%d").is_ok()
-            && [bar.open, bar.close, bar.high, bar.low, bar.volume]
-                .iter()
-                .all(|v| v.is_finite())
-            && bar.low <= bar.open.min(bar.close)
-            && bar.high >= bar.open.max(bar.close)
-            && bar.volume >= 0.0
-        {
-            history.insert(bar.date.clone(), bar);
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Distribution {
+    #[serde(default)]
+    pub record_date: Option<String>,
+    #[serde(default)]
+    pub pay_date: Option<String>,
+    pub cash: f64,
+    pub bonus: f64,
+}
+
+fn dividend_date(value: &str) -> Result<String> {
+    let day = value.split_whitespace().next().context("分红日期为空")?;
+    Ok(day.parse::<NaiveDate>()?.to_string())
+}
+
+fn add_payments(
+    data: &Value,
+    code: &str,
+    events: &mut BTreeMap<String, Distribution>,
+) -> Result<()> {
+    let rows = data["result"]["data"]
+        .as_array()
+        .context("无法确认派息日期")?;
+    ensure!(
+        data["success"] == true && data["result"]["count"] == rows.len(),
+        "派息日期记录不完整"
+    );
+    for row in rows {
+        ensure!(row["SECURITY_CODE"] == code, "派息证券代码不符");
+        let (Some(ex), Some(pay)) = (
+            row["EX_DIVIDEND_DATE"].as_str(),
+            row["PAY_CASH_DATE"].as_str(),
+        ) else {
+            continue;
+        };
+        let day = dividend_date(ex)?;
+        if let Some(event) = events.get_mut(&day).filter(|e| e.cash > 0.) {
+            let pay = dividend_date(pay)?;
+            ensure!(
+                pay >= day && event.pay_date.as_ref().is_none_or(|old| old == &pay),
+                "{code} {day} 派息日期异常"
+            );
+            event.pay_date = Some(pay);
         }
     }
-    ensure!(!history.is_empty(), "截至所选日期没有可用日线");
-    Ok(history.into_values().collect())
+    Ok(())
+}
+
+fn distributions(data: &Value, code: &str) -> Result<BTreeMap<String, Distribution>> {
+    if data["code"] == 9201 && data["result"].is_null() {
+        return Ok(BTreeMap::new());
+    }
+    let result = &data["result"];
+    let rows = result["data"].as_array().context("无法确认分红送转记录")?;
+    ensure!(
+        data["success"] == true && result["count"] == rows.len(),
+        "分红送转记录不完整"
+    );
+    let mut events = BTreeMap::new();
+    for row in rows {
+        ensure!(row["SECURITY_CODE"] == code, "分红送转证券代码不符");
+        if row["ASSIGN_PROGRESS"] != "实施分配" {
+            continue;
+        }
+        let per_share = |field: &str| -> Result<f64> {
+            let value = row.get(field).context("分配字段缺失")?;
+            if value.is_null() {
+                return Ok(0.);
+            }
+            let n = value.as_f64().context("分配值无效")?;
+            ensure!(n >= 0., "分配值为负");
+            Ok(n / 10.)
+        };
+        let cash = per_share("PRETAX_BONUS_RMB")?;
+        let bonus = per_share("BONUS_IT_RATIO")?;
+        if cash == 0. && bonus == 0. {
+            continue;
+        }
+        let day = dividend_date(row["EX_DIVIDEND_DATE"].as_str().context("缺少除权除息日")?)?;
+        let record = dividend_date(
+            row["EQUITY_RECORD_DATE"]
+                .as_str()
+                .context("缺少股权登记日")?,
+        )?;
+        ensure!(record < day, "{code} {day} 股权登记日异常");
+        ensure!(
+            events
+                .insert(
+                    day.clone(),
+                    Distribution {
+                        cash,
+                        bonus,
+                        record_date: Some(record),
+                        pay_date: None
+                    }
+                )
+                .is_none(),
+            "除权除息日重复：{day}"
+        );
+    }
+    Ok(events)
+}
+
+fn etf_distributions(html: &str, code: &str) -> Result<BTreeMap<String, Distribution>> {
+    ensure!(
+        html.contains(&format!("var strbzdm = '{code}'")),
+        "基金代码不符"
+    );
+    let mut events = BTreeMap::new();
+    for (heading, empty) in [("除息日", "暂无分红信息"), ("拆分折算日", "暂无拆分信息")]
+    {
+        let table = html
+            .split_once(heading)
+            .and_then(|(_, s)| s.split_once("<tbody>"))
+            .and_then(|(_, s)| s.split_once("</tbody>"))
+            .context("基金分红折算表缺失")?
+            .0;
+        if table.contains(empty) {
+            continue;
+        }
+        let mut count = 0;
+        for row in table.split("<tr>").skip(1) {
+            let fields = row
+                .split("<td>")
+                .skip(1)
+                .map(|s| s.split("</td>").next().unwrap().trim())
+                .collect::<Vec<_>>();
+            let (date, event) = match fields.as_slice() {
+                [_, record, date, amount, pay] if heading == "除息日" => {
+                    let value: f64 = amount
+                        .strip_prefix("每10份派现金")
+                        .and_then(|s| s.strip_suffix('元'))
+                        .context("无法解析基金分红")?
+                        .parse()?;
+                    ensure!(value.is_finite() && value >= 0., "基金分红无效");
+                    let record = dividend_date(record)?;
+                    let pay = dividend_date(pay)?;
+                    ensure!(
+                        record.as_str() <= *date && pay.as_str() >= *date,
+                        "基金分红日期异常"
+                    );
+                    (
+                        *date,
+                        Distribution {
+                            cash: value / 10.,
+                            bonus: 0.,
+                            record_date: Some(record),
+                            pay_date: Some(pay),
+                        },
+                    )
+                }
+                [_, date, _, ratio] if heading == "拆分折算日" => {
+                    let ratio: f64 = ratio
+                        .strip_prefix("1:")
+                        .context("无法解析基金折算")?
+                        .parse()?;
+                    ensure!(ratio.is_finite() && ratio > 0., "基金折算比例无效");
+                    (
+                        *date,
+                        Distribution {
+                            bonus: ratio - 1.,
+                            ..Default::default()
+                        },
+                    )
+                }
+                _ => bail!("无法确认基金分红折算记录"),
+            };
+            NaiveDate::parse_from_str(date, "%Y-%m-%d")?;
+            ensure!(
+                events.insert(date.into(), event).is_none(),
+                "基金分配日期重复：{date}"
+            );
+            count += 1;
+        }
+        ensure!(count > 0, "基金分红折算表为空");
+    }
+    Ok(events)
+}
+
+// Some dual-class ETFs publish OTC dates in the summary table. Only accept
+// the explicitly labelled exchange dates from the same fund's notice.
+fn exchange_dates(text: &str) -> Option<(String, String, String)> {
+    let field = |label: &str, exchange: bool| {
+        let line = text
+            .lines()
+            .find_map(|line| line.trim().strip_prefix(label))?;
+        let line: String = line.split_whitespace().collect();
+        let (date, suffix) = line.split_once('日')?;
+        if exchange && !suffix.starts_with("（场内）") && !suffix.starts_with("(场内)") {
+            return None;
+        }
+        NaiveDate::parse_from_str(date, "%Y年%m月%d")
+            .ok()
+            .map(|d| d.to_string())
+    };
+    Some((
+        field("权益登记日", true)?,
+        field("除息日", false)?,
+        field("现金红利发放日", true)?,
+    ))
+}
+
+fn resolve_exchange_dates(
+    c: &Client,
+    code: &str,
+    events: &mut BTreeMap<String, Distribution>,
+) -> Result<()> {
+    let list: Value = c
+        .get("https://api.fund.eastmoney.com/f10/JJGG")
+        .header("Referer", "https://fundf10.eastmoney.com/")
+        .query(&[
+            ("fundCode", code),
+            ("pageIndex", "1"),
+            ("pageSize", "100"),
+            ("type", "2"),
+        ])
+        .send()?
+        .error_for_status()?
+        .json()?;
+    let notices = list["Data"]
+        .as_array()
+        .context("无法读取基金分红公告列表")?;
+    for (ex, event) in events {
+        if event.record_date.as_ref() != Some(ex) {
+            continue;
+        }
+        for row in notices {
+            if row["FUNDCODE"] != code
+                || !row["TITLE"]
+                    .as_str()
+                    .is_some_and(|title| title.contains("分红"))
+            {
+                continue;
+            }
+            let Some(date) = row["PUBLISHDATEDesc"].as_str() else {
+                continue;
+            };
+            let gap = (ex.parse::<NaiveDate>()? - date.parse::<NaiveDate>()?).num_days();
+            if !(0..=31).contains(&gap) {
+                continue;
+            }
+            let id = row["ID"].as_str().context("分红公告缺少编号")?;
+            let notice: Value = c
+                .get("https://np-cnotice-fund.eastmoney.com/api/content/ann")
+                .query(&[
+                    ("art_code", id),
+                    ("client_source", "web"),
+                    ("page_index", "1"),
+                ])
+                .send()?
+                .error_for_status()?
+                .json()?;
+            ensure!(notice["data"]["art_code"] == id, "基金公告编号不符");
+            let text = notice["data"]["notice_content"]
+                .as_str()
+                .context("分红公告正文为空")?;
+            if let Some((record, day, pay)) = exchange_dates(text) {
+                if day == *ex && record < day && day <= pay {
+                    event.record_date = Some(record);
+                    event.pay_date = Some(pay);
+                    break;
+                }
+            }
+        }
+        ensure!(
+            event.record_date.as_ref() != Some(ex),
+            "{code} {ex} 无法确认场内登记日和发放日"
+        );
+    }
+    Ok(())
+}
+
+// Batch workers and monitors share the fund provider's request limit (HTTP 514).
+fn fund_history(c: &Client, code: &str) -> Result<BTreeMap<String, Distribution>> {
+    static NEXT: Mutex<Option<Instant>> = Mutex::new(None);
+    let request = || {
+        let mut next = NEXT.lock().unwrap();
+        if let Some(ready) = *next {
+            std::thread::sleep(ready.saturating_duration_since(Instant::now()));
+        }
+        *next = Some(Instant::now() + Duration::from_millis(750));
+        drop(next);
+        c.get(format!("https://fundf10.eastmoney.com/fhsp_{code}.html"))
+            .send()
+    };
+    let mut response = request()?;
+    if response.status().as_u16() == 514 {
+        *NEXT.lock().unwrap() = Some(Instant::now() + Duration::from_secs(5));
+        response = request()?;
+    }
+    etf_distributions(&response.error_for_status()?.text()?, code)
+}
+
+fn load_actions(
+    c: &Client,
+    s: &str,
+    from: &str,
+    through: &str,
+) -> Result<BTreeMap<String, Distribution>> {
+    let code = &s[2..];
+    let etf = code.starts_with(['1', '5']);
+    let actions = if etf {
+        let mut events = fund_history(c, code)?;
+        events.retain(|day, _| day.as_str() >= from && day.as_str() <= through);
+        if events
+            .iter()
+            .any(|(day, e)| e.record_date.as_ref() == Some(day))
+        {
+            resolve_exchange_dates(c, code, &mut events).context("核对 ETF 场内分红公告失败")?;
+        }
+        events
+    } else {
+        let data: Value = c
+        .get("https://datacenter-web.eastmoney.com/api/data/v1/get")
+        .query(&[
+            ("reportName", "RPT_SHAREBONUS_DET"),
+            (
+                "columns",
+                "SECURITY_CODE,EQUITY_RECORD_DATE,EX_DIVIDEND_DATE,ASSIGN_PROGRESS,PRETAX_BONUS_RMB,BONUS_IT_RATIO",
+            ),
+            ("filter", &format!(r#"(SECURITY_CODE="{code}")"#)),
+            ("pageSize", "500"),
+            ("pageNumber", "1"),
+        ])
+        .send()?
+        .error_for_status()?
+        .json()?;
+        let mut events = distributions(&data, code)?;
+        events.retain(|day, _| day.as_str() >= from && day.as_str() <= through);
+        if events.values().any(|event| event.cash > 0.) {
+            let secu = format!("{code}.{}", s[..2].to_ascii_uppercase());
+            let payments: Value = c
+                .get("https://datacenter.eastmoney.com/securities/api/data/v1/get")
+                .query(&[
+                    ("reportName", "RPT_F10_DIVIDEND_MAIN"),
+                    ("columns", "SECURITY_CODE,EX_DIVIDEND_DATE,PAY_CASH_DATE"),
+                    ("filter", &format!(r#"(SECUCODE="{secu}")"#)),
+                    ("source", "HSF10"),
+                    ("client", "PC"),
+                    ("pageSize", "500"),
+                ])
+                .send()?
+                .error_for_status()?
+                .json()?;
+            add_payments(&payments, code, &mut events)?;
+        }
+        events
+    };
+    Ok(actions)
+}
+
+// Keep executable prices out of the shared forward-adjusted chart cache.
+fn unadjusted(c: &Client, s: &str, from: NaiveDate, end: NaiveDate) -> Result<QuoteSet> {
+    let through = end.to_string();
+    let (provider, name, bars) = match east(c, s, &from.to_string(), &through) {
+        Ok((name, bars)) => ("东财", name, bars),
+        Err(e) if e.is::<reqwest::Error>() => match sina::unadjusted(c, s, from, end) {
+            Ok(rows) => ("新浪", String::new(), rows),
+            Err(_) => {
+                let (name, rows) = tencent_unadjusted(c, s, from, end)
+                    .context("东财和新浪未能提供完整日线，腾讯未复权日线请求也失败")?;
+                ("腾讯", name, rows)
+            }
+        },
+        Err(e) => return Err(e.context("读取未复权日线失败")),
+    };
+    let from = from.to_string();
+    ensure!(
+        !bars.is_empty()
+            && bars.iter().all(valid)
+            && bars.windows(2).all(|w| w[0].date < w[1].date),
+        "未复权日线为空或异常"
+    );
+    let etf = s[2..].starts_with(['1', '5']);
+    let actions = load_actions(c, s, &from, &through)?;
+    Ok(QuoteSet {
+        symbol: s.into(),
+        name,
+        source: if etf {
+            format!("{provider}未复权日线及天天基金分红折算")
+        } else {
+            format!("{provider}未复权日线及东财分红送转")
+        },
+        actions,
+        from,
+        through,
+        latest_ex_date: None,
+        invalid_days: vec![],
+        bars,
+    })
+}
+pub fn stock_history(code: &str, end: NaiveDate) -> Result<Vec<Bar>> {
+    let symbol = symbol(code)?;
+    let end = end.min(crate::service::close_cutoff(crate::model::now()));
+    Ok(fetch(&client()?, &symbol, HISTORY_START, end, "东方财富")
+        .context("读取完整等比前复权日线失败")?
+        .bars)
 }
 
 pub type Fetch = fn(&Client, &str, NaiveDate, NaiveDate, &str) -> Result<QuoteSet>;
@@ -206,49 +626,40 @@ pub fn fetch(
     end: NaiveDate,
     source: &str,
 ) -> Result<QuoteSet> {
-    let mut start = from;
+    if source == "未复权" {
+        return unadjusted(c, s, from, end);
+    }
+    let (name, rows) = match source {
+        "腾讯" => tencent_unadjusted(c, s, from, end)?,
+        "新浪" => sina::daily(c, s, from, end)?,
+        _ => east(c, s, &from.to_string(), &end.to_string())?,
+    };
     let mut all = BTreeMap::new();
-    let mut name = String::new();
     let mut invalid = Vec::new();
-    let mut verified = false;
-    while start <= end {
-        let to = if source != "腾讯" {
-            end
-        } else {
-            (start + Days::new(710)).min(end)
-        };
-        let (n, rows) = if source == "腾讯" {
-            tencent(c, s, &start.to_string(), &to.to_string(), &mut verified)?
-        } else if source == "新浪" {
-            sina::daily(c, s, start, to)?
-        } else {
-            east(c, s, &start.to_string(), &to.to_string())?
-        };
-        if !n.is_empty() {
-            name = n
+    let first = from.to_string();
+    let last = end.to_string();
+    for b in rows {
+        if !valid(&b) {
+            invalid.push(b.date);
+        } else if b.date >= first && b.date <= last {
+            all.insert(b.date.clone(), b);
         }
-        for b in rows {
-            if !valid(&b) {
-                invalid.push(b.date.clone());
-                continue;
-            }
-            if b.date >= start.to_string() && b.date <= to.to_string() {
-                all.insert(b.date.clone(), b);
-            }
-        }
-        start = to + Days::new(1);
     }
 
     ensure!(!all.is_empty(), "所选区间没有日线");
-    Ok(QuoteSet {
+    let bars: Vec<_> = all.into_values().collect();
+    QuoteSet {
         symbol: s.into(),
         name,
         source: source.into(),
+        actions: BTreeMap::new(),
+        latest_ex_date: None,
         invalid_days: invalid,
         from: from.to_string(),
         through: end.to_string(),
-        bars: all.into_values().collect(),
-    })
+        bars,
+    }
+    .into_ratio(c)
 }
 fn changed_basis(matching: &[(&Bar, &Bar)]) -> bool {
     matching.is_empty() || matching.iter().any(|(old, new)| old != new)
@@ -280,13 +691,11 @@ pub fn refresh_with(
     }
     let mut errors = vec![];
     let index = is_index(s);
-    let sina = index || s.starts_with("sh5") || s.starts_with("sz159");
-    for source in ["腾讯", "东方财富"]
-        .into_iter()
-        .chain(sina.then_some("新浪"))
-    {
-        let compatible =
-            cache.filter(|q| (q.source == source || index) && q.from <= start.to_string());
+    for source in ["腾讯", "东方财富", "新浪"] {
+        let compatible = cache.filter(|q| {
+            (q.source == source || index || q.source == "本地日线转等比前复权")
+                && q.from <= start.to_string()
+        });
         let first = compatible
             .and_then(|q| q.bars.iter().rev().nth(5))
             .and_then(|b| b.date.parse::<NaiveDate>().ok())
@@ -334,6 +743,9 @@ pub fn refresh_with(
                     .collect();
                 prior.append(&mut fresh.bars);
                 fresh.bars = prior;
+                if fresh.latest_ex_date.is_none() {
+                    fresh.latest_ex_date.clone_from(&old.latest_ex_date);
+                }
                 fresh.from = old.from.clone();
                 fresh.invalid_days.extend(
                     old.invalid_days
@@ -375,28 +787,81 @@ pub fn refresh_with(
 #[cfg(test)]
 mod tests {
     use super::*;
+
     #[test]
-    fn rejects_raw_stock_or_etf() {
-        let j = serde_json::json!({"data":{"sz159919":{"day":[["2026-11-25","4.18","4.14","4.19","4.13","200"]]}}});
-        assert!(tencent_payload(&j, "sz159919", || panic!()).is_err());
+    fn etf_notice_uses_exchange_dates_not_otc_dates() {
+        let notice = "权益登记日 2025 年 9 月 22 日（场内） 2025 年 9 月 23 日（场外）\n除息日 2025 年 9 月 23 日\n现金红利发放日 2025 年 9 月 26 日（场内） 2025 年 9 月 24 日（场外）";
+        assert_eq!(
+            exchange_dates(notice),
+            Some((
+                "2025-09-22".into(),
+                "2025-09-23".into(),
+                "2025-09-26".into()
+            ))
+        );
+        assert!(exchange_dates(&notice.replace("场内", "场外")).is_none());
+    }
+
+    #[test]
+    fn suggestions_keep_mainland_stocks_and_etfs_in_provider_order() -> Result<()> {
+        let table = serde_json::json!({"Status":0,"Data":[
+            {"Code":"600036","Name":"招商银行","SecurityTypeName":"沪A"},
+            {"Code":"03968","Name":"招商银行","SecurityTypeName":"港股"},
+            {"Code":"688981","Name":"中芯国际","SecurityTypeName":"科创板"},
+            {"Code":"300750","Name":"宁德时代","SecurityTypeName":"深A"},
+            {"Code":"000300","Name":"沪深300","SecurityTypeName":"指数"},
+            {"Code":"161706","Name":"招商成长LOF","SecurityTypeName":"基金"},
+            {"Code":"510300","Name":"沪深300ETF华泰柏瑞","SecurityTypeName":"基金"},
+            {"Code":"159003","Name":"招商快线ETF","SecurityTypeName":"基金"},
+            {"Code":"bad","Name":"未知","SecurityTypeName":"沪A"}
+        ]});
+        let rows = search_results(&table)?;
+        assert_eq!(rows[0].name, "招商银行");
+        assert_eq!(
+            rows.iter().map(|s| s.code.as_str()).collect::<Vec<_>>(),
+            ["600036", "688981", "300750", "510300", "159003"]
+        );
+        assert!(
+            search_results(&serde_json::json!({"Status":0,"TotalCount":0,"Data":null}))?.is_empty()
+        );
+        assert!(search_results(&serde_json::json!({"Status":1})).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn etf_cash_and_reverse_split_are_separate_from_prices() -> Result<()> {
+        let page="var strbzdm = '512100';除息日<tbody><tr><td>2025年</td><td>2025-01-14</td><td>2025-01-15</td><td>每10份派现金0.3700元</td><td>2025-01-20</td></tr></tbody>拆分折算日<tbody><tr><td>2022年</td><td>2022-09-02</td><td>份额折算</td><td>1:0.3656</td></tr></tbody>";
+        let events = etf_distributions(page, "512100")?;
+        assert_eq!(events["2025-01-15"].pay_date.as_deref(), Some("2025-01-20"));
+        let split = &events["2022-09-02"];
+        assert_eq!(split.units(10000), 3656);
+        assert!((split.price(0.982) * 3656. - 9820.).abs() < 1e-6);
+        assert!((events["2025-01-15"].cash - 0.037).abs() < 1e-9);
+        assert!(etf_distributions(page, "510300").is_err());
+        assert!(etf_distributions(&page.replace("1:0.3656", "-"), "512100").is_err());
+        Ok(())
     }
     #[test]
-    fn day_only_etf_needs_verified_identity_factors() {
-        let s = "sz159755";
-        let j = serde_json::json!({"data":{s:{"qt":{s:["51","电池ETF广发","159755"]},"day":[["2026-12-18","0.701","0.687","0.706","0.686","2155121"]]}}});
-        let identity = r#"var sz159755qfq={"total":1,"data":[{"d":"1900-01-01","f":"1","s":"1.0000000000000000","u":"0.0000000000000000"}]}
-/* signature */"#;
-        let (_, bars) = tencent_payload(&j, s, || identity_history(identity, s)).unwrap();
-        assert_eq!(bars[0].close, 0.687);
-        for bad in [
-            "",
-            &identity.replace("159755", "159919"),
-            &identity.replace("1900", "2025"),
-            &identity.replace("1.000", "0.900"),
-            &identity.replace(":1,", ":2,"),
-        ] {
-            assert!(tencent_payload(&j, s, || identity_history(bad, s)).is_err());
-        }
+    fn distributions_require_complete_implemented_records() -> Result<()> {
+        let mut response = serde_json::json!({"success":true,"result":{"count":2,"data":[
+            {"SECURITY_CODE":"000672","ASSIGN_PROGRESS":"实施分配","EQUITY_RECORD_DATE":"2024-06-06","EX_DIVIDEND_DATE":"2024-06-07 00:00:00","PRETAX_BONUS_RMB":3,"BONUS_IT_RATIO":5},
+            {"SECURITY_CODE":"000672","ASSIGN_PROGRESS":"预案"}
+        ]}});
+        let mut events = distributions(&response, "000672")?;
+        let mut payments = serde_json::json!({"success":true,"result":{"count":1,"data":[
+            {"SECURITY_CODE":"000672","EX_DIVIDEND_DATE":"2024-06-07","PAY_CASH_DATE":"2024-06-11"}
+        ]}});
+        add_payments(&payments, "000672", &mut events)?;
+        assert_eq!(events["2024-06-07"].pay_date.as_deref(), Some("2024-06-11"));
+        payments["result"]["data"][0]["PAY_CASH_DATE"] = "2024-06-06".into();
+        assert!(add_payments(&payments, "000672", &mut events).is_err());
+        assert_eq!(events.len(), 1);
+        assert_eq!(events["2024-06-07"].cash, 0.3);
+        assert_eq!(events["2024-06-07"].bonus, 0.5);
+        assert!(distributions(&response, "000538").is_err());
+        response["result"]["count"] = 3.into();
+        assert!(distributions(&response, "000672").is_err());
+        Ok(())
     }
     #[test]
     fn adjustment_change_requires_replacement() {
@@ -421,6 +886,8 @@ mod tests {
                 symbol: s.into(),
                 name: String::new(),
                 source: source.into(),
+                actions: BTreeMap::new(),
+                latest_ex_date: None,
                 invalid_days: vec![],
                 from: from.to_string(),
                 through: through.to_string(),

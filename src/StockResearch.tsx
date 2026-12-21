@@ -10,7 +10,7 @@ import {
   Play,
   Search,
   SlidersHorizontal,
-  Telescope,
+  Plus,
   Trash2,
   X,
 } from "lucide-react";
@@ -29,7 +29,6 @@ import {
 import {
   Empty,
   EmptyHeader,
-  EmptyMedia,
   EmptyTitle,
 } from "@/components/ui/empty";
 import { FieldGroup } from "@/components/ui/field";
@@ -128,10 +127,11 @@ export function StockResearch({
     const saved = pools ?? [];
     return [
       { ...newPool(saved.flatMap((p) => p.members)), name: "全部标的" },
-      ...saved,
+      ...saved.filter((p) => p.id !== 0),
     ];
   }, [pools]);
   const pool = options.find((p) => p.id === poolId) ?? options[0];
+  const direct = pools?.find((p) => p.id === 0) ?? { ...newPool(), name: "全部标的" };
   const latest = batches.find((b) =>
     archive ? b.id === archive : b.pool_id === pool.id,
   );
@@ -289,23 +289,6 @@ export function StockResearch({
             aria-label="正在载入标的池"
           />
         )
-      ) : !pools.length && !archive ? (
-        <Card>
-          <Empty className="min-h-72">
-            <EmptyHeader>
-              <EmptyMedia variant="icon">
-                <Telescope />
-              </EmptyMedia>
-              <EmptyTitle>暂无标的池</EmptyTitle>
-            </EmptyHeader>
-            <PoolEditor {...editor} pool={newPool()}>
-              <Button>
-                <FolderPlus data-icon="inline-start" />
-                新建标的池
-              </Button>
-            </PoolEditor>
-          </Empty>
-        </Card>
       ) : (
         <>
           <Card className="min-w-0 gap-4 py-4">
@@ -321,7 +304,7 @@ export function StockResearch({
                       disabled={loading}
                     >
                       <ArrowLeft data-icon="inline-start" />
-                      返回标的池
+                      返回标的列表
                     </Button>
                     <Badge variant="secondary">批次 #{batch.id}</Badge>
                     <strong className="max-w-60 truncate" title={batch.name}>
@@ -336,6 +319,12 @@ export function StockResearch({
                       choose={choose}
                       disabled={loading}
                     />
+                    {!pool.id && <PoolEditor {...editor} pool={direct}>
+                      <Button size="sm" disabled={loading}>
+                        <Plus data-icon="inline-start" />
+                        添加标的
+                      </Button>
+                    </PoolEditor>}
                     {!!pool.id && (
                       <>
                         <PoolEditor {...editor} pool={pool}>
@@ -345,7 +334,7 @@ export function StockResearch({
                             disabled={loading}
                           >
                             <Pencil data-icon="inline-start" />
-                            编辑标的池
+                            添加或移除标的
                           </Button>
                         </PoolEditor>
                         <DropdownMenu>
@@ -381,7 +370,7 @@ export function StockResearch({
                     choose={(value) => choose(pool.id, value)}
                   />
                 )}
-                {(!!pools?.length || !!archive) && (
+                {!archive && (
                   <PoolEditor {...editor} pool={newPool()}>
                     <Button
                       variant="ghost"
@@ -427,6 +416,7 @@ export function StockResearch({
                     <span className="font-semibold">日线反转</span>
                     <div className="w-52">
                       <YearOptions
+                        compact
                         years={rules.years}
                         disabled={loading}
                         change={(years) =>
@@ -465,7 +455,9 @@ export function StockResearch({
                         ? "准备回测…"
                         : processing
                           ? "回测中"
-                          : chosen.length
+                          : (chosen.length || members.length) === 1
+                            ? "单只回测"
+                            : chosen.length
                             ? "回测所选 · " + chosen.length + " 只"
                             : "批量回测"}
                     </Button>
@@ -485,6 +477,9 @@ export function StockResearch({
                       {batch.start} 至 {batch.asof} · 已完成 {batch.completed} /{" "}
                       {batch.total} 只
                     </small>
+                    {batch.g6_delayed && (
+                      <Badge variant="outline">G6 数据延迟 · 已使用最近完整交易日</Badge>
+                    )}
                     {batch.failed > 0 && (
                       <Badge variant="warning">{batch.failed} 只失败</Badge>
                     )}
@@ -546,11 +541,7 @@ export function StockResearch({
                   <EmptyHeader>
                     <EmptyTitle>暂无标的</EmptyTitle>
                   </EmptyHeader>
-                  <PoolEditor {...editor} pool={pool.id ? pool : newPool()}>
-                    <Button variant="outline">
-                      {pool.id ? "添加标的" : "新建标的池"}
-                    </Button>
-                  </PoolEditor>
+                  输入股票或 ETF 代码即可开始研究，每只标的独立回测。
                 </Empty>
               ) : (
                 <StockTable

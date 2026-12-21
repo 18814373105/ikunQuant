@@ -217,7 +217,7 @@ export function MemberHistory({
         <CardTitle className="wrap-anywhere">
           {member.name} · {member.code}
         </CardTitle>
-        <CardDescription>前复权日线</CardDescription>
+        <CardDescription>等比前复权日线</CardDescription>
         <CardAction>
           <HistoryScope full={full} setFull={setFull} />
         </CardAction>
@@ -454,7 +454,7 @@ function HistoryChart({
       </CardContent>
       <CardFooter className="historyFoot @container flex-wrap justify-between gap-3">
         <CardDescription className="basis-full @4xl:basis-auto @4xl:mr-auto">
-          {report && (full ? "最新前复权 · 回测标记 · " : "回测快照 · ")}
+          {report && (full ? "等比前复权 · 回测标记 · " : "回测快照 · ")}
           {visible[0].date} — {visible.at(-1)!.date}　·　{visible.length} 根日线
           {report && "　·　共 " + events.length + " 个标记"}
         </CardDescription>

@@ -1,5 +1,5 @@
 use crate::{experiments, model::*, rounds, service, signals, spot, store, studies, Server};
-use anyhow::{ensure, Result};
+use anyhow::{ensure, Context, Result};
 use axum::{
     extract::State,
     http::{HeaderMap, StatusCode},
@@ -74,13 +74,24 @@ pub enum Request {
         start: NaiveDate,
         end: NaiveDate,
     },
+    ListedCodes {
+        codes: Vec<String>,
+    },
+    SearchStocks {
+        keyword: String,
+    },
     Resolve {
         code: String,
     },
     RunExperiment {
         draft: ResearchDraft,
+        years: Option<u32>,
+        reuse: Option<bool>,
     },
     Experiments(experiments::Query),
+    ExperimentYearValue {
+        id: i64,
+    },
     UpdateExperiment {
         id: i64,
         name: Option<String>,
@@ -97,6 +108,8 @@ pub enum Request {
     },
     StockPools {},
     SaveStockPool {
+        #[serde(default)]
+        direct: bool,
         pool: studies::StockPool,
     },
     DeleteStockPool {
@@ -140,6 +153,21 @@ pub async fn handle(
         .map(Json)
         .map_err(|e| (StatusCode::BAD_REQUEST, format!("{e:#}")))
 }
+
+// Derive the comparison from the saved snapshot on both fresh runs and reads.
+// No live prices or writes are required to display a previously saved experiment.
+fn experiment_detail(experiment: experiments::Experiment) -> Result<Value> {
+    let mut result = to_value(&experiment)?;
+    let report = &experiment.report;
+    if let ResearchDraft::Reversal(p) = &report.portfolio {
+        match service::reversal_hold(p, &report.replay) {
+            Ok(curve) => result["report"]["hold"] = to_value(curve)?,
+            Err(e) => result["report"]["hold_error"] = Value::String(format!("{e:#}")),
+        }
+    }
+    Ok(result)
+}
+
 fn dispatch(s: &Server, request: Request) -> Result<Value> {
     use Request::*;
     let mut c = store::db(&s.database)?;
@@ -195,7 +223,18 @@ fn dispatch(s: &Server, request: Request) -> Result<Value> {
         BenchmarkCloses { symbol, start, end } => {
             to_value(service::benchmark_closes(&s.database, &symbol, start, end)?)?
         }
+        ListedCodes { codes } => to_value(spot::listed_codes(codes)?)?,
+        SearchStocks { keyword } => {
+            let mut stocks = crate::market::search_stocks(&keyword)?;
+            let listed = spot::listed_codes(stocks.iter().map(|s| s.code.clone()).collect())?;
+            stocks.retain(|s| listed.contains(&s.code));
+            to_value(stocks)?
+        }
         Resolve { code } => {
+            ensure!(
+                spot::listed_codes(vec![code.clone()])?.contains(&code),
+                "{code} 已退市，无法添加"
+            );
             let today = now().date_naive();
             let q = crate::market::refresh(
                 &crate::market::client()?,
@@ -211,19 +250,89 @@ fn dispatch(s: &Server, request: Request) -> Result<Value> {
                 joined: today.to_string(),
             })?
         }
-        RunExperiment { draft } => {
+        RunExperiment {
+            mut draft,
+            years,
+            reuse,
+        } => {
+            // Older clients and stored snapshots carry the window inside the portfolio.
+            ensure!(
+                years.is_none() || draft.years() == 0,
+                "请勿重复指定回测区间"
+            );
+            let years = match years.unwrap_or_else(|| draft.years()) {
+                0 => 10, // Older clients used zero for an unrestricted replay.
+                n => n,
+            };
+            match &mut draft {
+                ResearchDraft::Reversal(p) => {
+                    p.name = p.name.trim().to_owned();
+                    p.years = years;
+                    p.validate()?;
+                }
+                ResearchDraft::Balance(p) => {
+                    p.name = p.name.trim().to_owned();
+                    p.years = years;
+                    p.validate()?;
+                }
+            }
+            if reuse.unwrap_or(true) {
+                if let Some(saved) = experiments::cached(&c, &draft)? {
+                    let mut result = experiment_detail(saved)?;
+                    result["reused"] = Value::Bool(true);
+                    return Ok(result);
+                }
+            }
             let report = service::run_experiment(&s.database, draft)?;
             let id = experiments::save(&c, &report)?;
-            to_value(experiments::Experiment {
+            let (name, favorite) = c.query_row(
+                "SELECT name,favorite FROM experiment_index WHERE id=?",
+                [id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )?;
+            experiment_detail(experiments::Experiment {
                 id,
-                name: report.portfolio.name().to_owned(),
-                favorite: false,
+                name,
+                favorite,
                 version: EXPERIMENT_VERSION,
                 report,
             })?
         }
         Experiments(query) => experiments::list(&mut c, query)?,
-        Experiment { id } => to_value(experiments::get(&c, id)?)?,
+        ExperimentYearValue { id } => {
+            let portfolio: String = c.query_row(
+                "SELECT json_extract(body,'$.portfolio') FROM experiments
+                 WHERE id=? AND merged_into IS NULL",
+                [id],
+                |row| row.get(0),
+            )?;
+            let mut draft: ResearchDraft = serde_json::from_str(&portfolio)?;
+            match &mut draft {
+                ResearchDraft::Reversal(p) => p.years = 1,
+                ResearchDraft::Balance(p) => p.years = 1,
+            }
+            if let Some(saved) = experiments::cached(&c, &draft)? {
+                let equity = saved.report.replay.equity;
+                to_value(equity.last().context("回测权益为空")?.value)?
+            } else {
+                let report = service::run_experiment(&s.database, draft)?;
+                // A concurrent refresh wins. A deleted experiment must not be recreated.
+                c.execute(
+                    "INSERT INTO experiment_periods(experiment,years,version,body)
+                     SELECT id,1,?,? FROM experiment_index WHERE id=? AND config IS NOT NULL
+                     ON CONFLICT(experiment,years) DO UPDATE SET version=excluded.version,body=excluded.body
+                     WHERE experiment_periods.version < excluded.version",
+                    rusqlite::params![EXPERIMENT_VERSION, serde_json::to_string(&report)?, id],
+                )?;
+                to_value(c.query_row(
+                    "SELECT json_extract(body,'$.equity[#-1].value') FROM experiment_periods
+                     WHERE experiment=? AND years=1",
+                    [id],
+                    |r| r.get::<_, f64>(0),
+                )?)?
+            }
+        }
+        Experiment { id } => experiment_detail(experiments::get(&c, id)?)?,
         UpdateExperiment { id, name, favorite } => experiments::update(&c, id, name, favorite)?,
         DeleteExperiment { id } => {
             experiments::delete(&c, id)?;
@@ -231,7 +340,7 @@ fn dispatch(s: &Server, request: Request) -> Result<Value> {
         }
         CompareExperiments { ids } => experiments::compare(&mut c, &ids)?,
         StockPools {} => to_value(studies::pools(&c)?)?,
-        SaveStockPool { pool } => to_value(studies::save_pool(&mut c, pool)?)?,
+        SaveStockPool { pool, direct } => to_value(studies::save_pool(&mut c, pool, direct)?)?,
         DeleteStockPool { id, revision } => {
             studies::delete_pool(&c, id, revision)?;
             Value::Null
@@ -325,7 +434,7 @@ mod tests {
                         close,
                         high: f64::max(open, close),
                         low: f64::min(open, close),
-                        volume: 100.,
+                        volume: 100_000.,
                     })
                     .collect::<Vec<_>>();
                 bars.insert((*code).into(), series);
@@ -333,7 +442,14 @@ mod tests {
             let index = bars[codes[0]].clone();
             Ok(Report {
                 portfolio: p.clone(),
-                replay: crate::balance::replay(&draft, bars, &index, &today.to_string(), true)?,
+                replay: crate::balance::replay(
+                    &draft,
+                    bars,
+                    &index,
+                    &today.to_string(),
+                    true,
+                    Default::default(),
+                )?,
             })
         };
         let first = replay(1)?;
@@ -379,6 +495,7 @@ mod tests {
                 &[prior],
                 &today.to_string(),
                 true,
+                Default::default(),
             )?,
         };
         assert!(store::commit_monitor(&mut c, &pre_close)?.is_empty());
@@ -517,7 +634,7 @@ mod tests {
                     close,
                     high: f64::max(open, close),
                     low: f64::min(open, close),
-                    volume: 100.,
+                    volume: 100_000.,
                 });
             }
             store::cache_put(
@@ -526,8 +643,10 @@ mod tests {
                     symbol: symbol.into(),
                     name: "fixture".into(),
                     source: "fixture".into(),
-                    from: "2000-01-01".into(),
+                    from: crate::market::HISTORY_START.to_string(),
                     through: end.to_string(),
+                    actions: Default::default(),
+                    latest_ex_date: None,
                     invalid_days: vec![],
                     bars,
                 },
@@ -566,8 +685,8 @@ mod tests {
         assert_eq!(report["basis"], first["report"]["basis"]);
         assert_eq!(report["balance"]["plans"][0]["kind"], "initial");
         assert_eq!(report["balance"]["plans"][2]["status"], "pending");
-        assert_eq!(report["equity"][3]["value"], 135000.);
-        assert_eq!(report["balance"]["hold"][3]["value"], 120000.);
+        assert_eq!(report["equity"][3]["value"], 133895.);
+        assert_eq!(report["balance"]["hold"][3]["value"], 119929.2);
         let list = |strategy: &str| {
             request(
                 "experiments",
@@ -584,8 +703,8 @@ mod tests {
         assert_eq!(summary["strategy"], "balance");
         assert_eq!(summary["trade_count"], 4);
         assert_eq!(summary["plan_count"], 2);
-        assert_eq!(summary["hold_value"], 120000.);
-        assert_eq!(summary["value"], 135000.);
+        assert_eq!(summary["hold_value"], 119929.2);
+        assert_eq!(summary["value"], 133895.);
         assert_eq!(summary["mode"], "full");
         assert_eq!(summary["allocations"], draft["allocations"]);
         for key in ["cap", "giveback", "filters"] {
@@ -617,9 +736,101 @@ mod tests {
         let mut partial = original.clone();
         partial.bars[1].volume = 0.;
         store::cache_put(&c, &partial, Some(&original))?;
-        let interrupted = run(&draft)?;
+        let interrupted = request("run_experiment", json!({"draft":draft,"reuse":false}))?;
+        assert_eq!(interrupted["id"], *id);
         assert_eq!(interrupted["report"]["notes"].as_array().unwrap().len(), 1);
-        assert_eq!(list("balance")?["items"][0]["warning_count"], 1);
+        let updated = list("balance")?;
+        let row = updated["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["id"] == *id)
+            .unwrap();
+        assert_eq!(row["warning_count"], 1);
+
+        // The default window starts at the first joint open, including after a suspension.
+        let mut late = partial.clone();
+        late.bars.remove(0);
+        store::cache_put(&c, &late, Some(&partial))?;
+        let mut full = draft.clone();
+        full.as_object_mut().unwrap().remove("years");
+        let all = run(&full)?;
+        assert_eq!(all["id"], *id);
+        assert_eq!(all["report"]["portfolio"]["years"], 10);
+        assert_eq!(all["report"]["equity"][0]["date"], original.bars[2].date);
+        assert_eq!(all["report"]["basis"]["start"], original.bars[2].date);
+        assert_eq!(request("experiment", json!({"id":all["id"]}))?, all);
+        let recent = request("run_experiment", json!({"draft":full,"years":3}))?;
+        assert_eq!(recent["id"], *id);
+        assert_eq!(recent["report"]["portfolio"]["years"], 3);
+        assert_eq!(recent["report"]["basis"]["start"], original.bars[2].date);
+        assert!(request("run_experiment", json!({"draft":full,"years":2})).is_err());
+        let switch =
+            |d: &Value| request("run_experiment", json!({"draft":d,"years":3,"reuse":true}));
+        let cached = switch(&full)?;
+        assert_eq!(cached["id"], recent["id"]);
+        assert_eq!(cached["reused"], true);
+        c.execute(
+            "UPDATE experiment_periods SET version=5 WHERE experiment=? AND years=3",
+            [id.as_i64().unwrap()],
+        )?;
+        let recomputed = switch(&full)?;
+        assert_eq!(recomputed["id"], *id);
+        assert_eq!(recomputed["version"], EXPERIMENT_VERSION);
+        assert!(recomputed.get("reused").is_none());
+        let mut changed = full.clone();
+        changed["mode"] = json!("half");
+        let miss = switch(&changed)?;
+        assert_ne!(miss["id"], recent["id"]);
+        assert!(miss.get("reused").is_none());
+        let refreshed = request(
+            "run_experiment",
+            json!({"draft":full,"years":3,"reuse":false}),
+        )?;
+        assert_eq!(refreshed["id"], recent["id"]);
+        assert!(refreshed.get("reused").is_none());
+        assert_eq!(switch(&full)?["id"], refreshed["id"]);
+        let mut reordered = full.clone();
+        reordered["name"] = json!("相同策略的另一个名称");
+        reordered["members"].as_array_mut().unwrap().reverse();
+        assert_eq!(switch(&reordered)?["id"], recent["id"]);
+        let year = |id: &Value| request("experiment_year_value", json!({"id":id}));
+        assert_eq!(year(id)?, interrupted["report"]["equity"][3]["value"]);
+        let computed = year(&miss["id"])?;
+        c.execute(
+            "UPDATE experiment_periods SET version=5 WHERE experiment=? AND years=1",
+            [miss["id"].as_i64().unwrap()],
+        )?;
+        assert_eq!(computed, year(&miss["id"])?);
+        let one = request("run_experiment", json!({"draft":changed,"years":1}))?;
+        assert_eq!(one["reused"], true);
+        assert_eq!(one["report"]["equity"].as_array().unwrap().len(), 2);
+        assert_eq!(one["report"]["equity"][1]["value"], computed);
+        let catalog = request(
+            "experiments",
+            json!({"offset":0,"limit":10,"query":format!("#{}",miss["id"])}),
+        )?;
+        assert_eq!(catalog["items"][0]["year_value"], computed);
+        assert_eq!(catalog["items"][0]["years"], 3);
+        assert_eq!(
+            c.query_row("SELECT COUNT(*) FROM experiments", [], |r| r
+                .get::<_, usize>(0))?,
+            4
+        );
+        let mut full = reversal.clone();
+        full["years"] = json!(0);
+        let reversal_all = run(&full)?;
+        assert_eq!(
+            reversal_all["report"]["hold"][0]["date"],
+            original.bars[2].date
+        );
+        assert!(all["report"].get("hold").is_none());
+        assert_eq!(reversal_all["report"]["portfolio"]["years"], 10);
+        assert_eq!(
+            reversal_all["report"]["equity"][0]["date"],
+            original.bars[2].date
+        );
+        store::cache_put(&c, &partial, Some(&late))?;
 
         // A tradable warm-up bar cannot substitute for an entire window of suspension.
         let mut suspended = partial.clone();
@@ -630,13 +841,40 @@ mod tests {
         prior.date = (end - Days::new(400)).to_string();
         suspended.bars.insert(0, prior);
         store::cache_put(&c, &suspended, Some(&partial))?;
-        assert!(run(&draft).unwrap_err().to_string().contains("510500"));
-        assert_eq!(list("balance")?["total"], 3);
+        assert!(
+            request("run_experiment", json!({"draft":draft,"reuse":false}))
+                .unwrap_err()
+                .to_string()
+                .contains("510500")
+        );
+        assert!(
+            request("run_experiment", json!({"draft":reversal,"reuse":false}))
+                .unwrap_err()
+                .to_string()
+                .contains("510500")
+        );
+        assert_eq!(list("balance")?["total"], 1);
+        assert_eq!(run(&draft)?["report"], interrupted["report"]);
         assert_eq!(to_value(store::list(&c)?)?, portfolios);
+        // A catalog upgraded from the former unrestricted default must reopen
+        // the ten-year snapshot without losing the original report.
+        c.execute("INSERT INTO experiment_periods SELECT id,10,version,body FROM experiments JOIN experiment_index USING(id) WHERE id=?", [id.as_i64().unwrap()])?;
+        c.execute(
+            "UPDATE experiments SET body=json_set(body,'$.portfolio.years',0) WHERE id=?",
+            [id.as_i64().unwrap()],
+        )?;
+        c.execute(
+            "UPDATE experiment_index SET years=0 WHERE id=?",
+            [id.as_i64().unwrap()],
+        )?;
+        c.pragma_update(None, "user_version", 8)?;
         drop(c);
         store::init(&s.database)?;
-        assert_eq!(request("experiment", json!({"id":id}))?, result);
-        assert_eq!(request("experiment", json!({"id":first["id"]}))?, first);
+        assert_eq!(request("experiment", json!({"id":id}))?, all);
+        assert_eq!(
+            request("experiment", json!({"id":first["id"]}))?,
+            reversal_all
+        );
         std::fs::remove_file(&s.database)?;
         Ok(())
     }
@@ -668,7 +906,7 @@ mod tests {
             close,
             high: f64::max(open, close),
             low: f64::min(open, close),
-            volume: 100.,
+            volume: 100_000.,
         })
         .collect::<Vec<_>>();
         for symbol in ["sh000001", "sh600000"] {
@@ -678,6 +916,8 @@ mod tests {
                     symbol: symbol.into(),
                     name: "fixture".into(),
                     source: "fixture".into(),
+                    actions: Default::default(),
+                    latest_ex_date: None,
                     invalid_days: vec![],
                     from: "2000-01-01".into(),
                     through: end.to_string(),
@@ -700,19 +940,26 @@ mod tests {
         let first = run(&draft)?;
         assert_eq!(first["name"], draft["name"]);
         assert_eq!(first["favorite"], false);
-        assert_eq!(first["version"], 2);
+        assert_eq!(first["version"], EXPERIMENT_VERSION);
         assert_eq!(first["report"]["basis"]["version"], first["version"]);
         assert_eq!(first["report"]["kind"], "research");
         assert_eq!(first["report"]["portfolio"], draft);
         assert_eq!(first["report"]["trades"][0]["qty"], 900);
         assert_eq!(first["report"]["trades"][0]["bought"], bars[3].date);
+        let hold = &first["report"]["hold"];
+        assert_eq!(hold.as_array().unwrap().len(), bars.len());
+        assert_eq!(hold[0]["date"], bars[0].date);
+        assert_eq!(hold[0]["value"], 100000. - 900. - 5.94);
+        let reused = run(&draft)?;
+        assert_eq!(reused["reused"], true);
+        assert_eq!(&reused["report"]["hold"], hold);
         let values = first["report"]["equity"]
             .as_array()
             .unwrap()
             .iter()
             .map(|day| day["value"].as_f64().unwrap())
             .collect::<Vec<_>>();
-        let cash = 100000. - 900. * 10.601;
+        let cash = 100000. - 900. * 10.601 - 5.72;
         assert_eq!(
             values,
             [
@@ -751,9 +998,9 @@ mod tests {
         summary["covered_count"] = json!(1);
         summary["trade_count"] = json!(1);
         summary["favorite"] = json!(false);
-        summary["version"] = json!(2);
+        summary["version"] = json!(EXPERIMENT_VERSION);
         summary["start"] = json!(bars[0].date);
-        summary["drawdown"] = json!(48080. / 10004040.);
+        summary["drawdown"] = json!(48080. / 10003786.);
         summary["warning_count"] = json!(0);
         summary["strategy"] = json!("reversal");
         assert_eq!(latest["items"], json!([summary]));

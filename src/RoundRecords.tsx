@@ -77,7 +77,7 @@ export function RoundHoldings({
               ? point.date +
                 " 收盘 · 实际现金 " +
                 money((100 * point.cash) / point.value) +
-                "% · 目标现金 " +
+                (portfolio.fixed_capital ? "% · 固定本金 · 初始现金 " : "% · 目标现金 ") +
                 allocationTotals(portfolio.allocations).cash +
                 "%"
               : historical
@@ -91,6 +91,7 @@ export function RoundHoldings({
             columns={[
               "标的 / 份额",
               "实际仓位",
+              ...(portfolio.fixed_capital ? ["占初始本金"] : []),
               "目标仓位",
               "偏离 / 百分点",
               "状态",
@@ -100,7 +101,10 @@ export function RoundHoldings({
               const order = orders.get(code);
               const allocation = portfolio.allocations[code];
               const actual = weights[code];
-              const delta = actual - allocation.target;
+              const ratio = portfolio.fixed_capital
+                ? (actual * point.value) / portfolio.capital
+                : actual;
+              const delta = ratio - allocation.target;
               const triggered = order?.triggered && plan?.date === point.date;
               const pending = order?.status === "pending";
               const state = !plan
@@ -135,10 +139,11 @@ export function RoundHoldings({
                     </Button>
                     <div className="text-muted-foreground">
                       {code} ·{" "}
-                      {(order?.shares_after ?? 0).toLocaleString("zh-CN")} 份
+                      {(balance.shares?.[code] ?? order?.shares_after ?? 0).toLocaleString("zh-CN")} 份
                     </div>
                   </TableCell>
                   <TableCell>{money(actual)}%</TableCell>
+                  {portfolio.fixed_capital && <TableCell>{money(ratio)}%</TableCell>}
                   <TableCell>{money(allocation.target)}%</TableCell>
                   <TableCell>
                     {signed(Math.abs(delta) < 0.005 ? 0 : delta)}
@@ -187,12 +192,12 @@ export function RoundHoldings({
                     <div>
                       {cname(portfolio, trade.code)}
                       <div className="text-muted-foreground">
-                        {trade.code} · {trade.qty.toLocaleString("zh-CN")} 股 /
+                        {trade.code} · {(trade.adjustments?.at(-1)?.units ?? trade.qty).toLocaleString("zh-CN")} 股 /
                         份
                       </div>
                     </div>
                     <div>
-                      成本 {px(trade.price)}
+                      买入价 {px(trade.price)}
                       <div className="text-muted-foreground">
                         估值 {px(trade.mark)}
                       </div>

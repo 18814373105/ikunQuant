@@ -8,14 +8,15 @@ export function commonCloses(rows: Monitor[]) {
   const others = rows
     .slice(1)
     .map((row) => new Map(row.equity.map((p) => [p.date, p])));
-  return rows[0].equity.flatMap(({ date, value, cash }) => {
+  return rows[0].equity.flatMap(({ date, value, cash, receivable = 0 }) => {
     for (const series of others) {
       const point = series.get(date);
       if (!point) return [];
       value += point.value;
       cash += point.cash;
+      receivable += point.receivable ?? 0;
     }
-    return [{ date, equity: value, cash }];
+    return [{ date, equity: value, cash, receivable }];
   });
 }
 export type Closes = ReturnType<typeof commonCloses>;
@@ -63,9 +64,11 @@ export function performance(
 export function allocation(rows: Monitor[]) {
   const positions = new Map<string, { name: string; amount: number }>();
   let cash = 0;
+  let receivable = 0;
   for (const { summary, portfolio, trades, weights } of rows) {
     if (!summary) return [];
     cash += summary.cash;
+    receivable += summary.receivable ?? 0;
     function add(code: string, amount: number) {
       if (amount <= 0) return;
       const entry = positions.get(code) ?? {
@@ -80,7 +83,7 @@ export function allocation(rows: Monitor[]) {
         add(code, (summary.value * weight) / 100);
     } else {
       for (const trade of trades)
-        if (!trade.sold) add(trade.code, trade.qty * trade.mark);
+        if (!trade.sold) add(trade.code, (trade.adjustments?.at(-1)?.units ?? trade.qty) * trade.mark);
     }
   }
   const list = [...positions.values()].sort((a, b) => b.amount - a.amount);
@@ -91,6 +94,7 @@ export function allocation(rows: Monitor[]) {
       amount: rest.reduce((sum, p) => sum + p.amount, 0),
     });
   }
+  if (receivable) list.push({ name: "应收红利", amount: receivable });
   return [...list, { name: "现金", amount: cash }];
 }
 

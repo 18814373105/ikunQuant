@@ -65,13 +65,16 @@ pub fn pools(c: &Connection) -> Result<Vec<StockPool>> {
     Ok(result)
 }
 
-pub fn save_pool(c: &mut Connection, mut pool: StockPool) -> Result<StockPool> {
+pub fn save_pool(c: &mut Connection, mut pool: StockPool, direct: bool) -> Result<StockPool> {
     pool.name = pool.name.trim().to_owned();
     ensure!(
         !pool.name.is_empty() && pool.name.chars().count() <= 40,
         "标的池名称需为 1–40 个字符"
     );
-    ensure!(pool.name != ALL, "“全部标的”为系统保留名称");
+    ensure!(
+        (pool.name == ALL) == direct && (!direct || pool.id == 0),
+        "“全部标的”为系统保留名称"
+    );
     let mut seen = BTreeSet::new();
     for m in &mut pool.members {
         m.code = m.code.trim().to_owned();
@@ -88,7 +91,14 @@ pub fn save_pool(c: &mut Connection, mut pool: StockPool) -> Result<StockPool> {
         |r| r.get(0),
     )?;
     ensure!(!exists, "标的池名称已存在");
-    if pool.id == 0 {
+    // Row zero holds only directly added symbols. Named groups remain independent.
+    if direct && pool.revision == 0 {
+        tx.execute(
+            "INSERT INTO stock_pools(id,revision,name,members) VALUES(0,1,?,?)",
+            params![ALL, members],
+        )?;
+        pool.revision = 1;
+    } else if !direct && pool.id == 0 {
         ensure!(pool.revision == 0, "新标的池版本无效");
         tx.execute(
             "INSERT INTO stock_pools(revision,name,members) VALUES(1,?,?)",
@@ -111,7 +121,7 @@ pub fn save_pool(c: &mut Connection, mut pool: StockPool) -> Result<StockPool> {
 pub fn delete_pool(c: &Connection, id: i64, revision: i64) -> Result<()> {
     ensure!(
         c.execute(
-            "DELETE FROM stock_pools WHERE id=? AND revision=?",
+            "DELETE FROM stock_pools WHERE id>0 AND id=? AND revision=?",
             params![id, revision]
         )? == 1,
         "标的池已更新或删除，请刷新"
@@ -268,7 +278,8 @@ impl Workers {
             "pool_id":pool_id,"name":draft.name,"checked":now().to_rfc3339(),
             "capital":draft.capital,"cap":draft.cap,"years":draft.years,"filters":draft.filters,
             "giveback":draft.giveback,"total":draft.members.len(),
-            "start":context.begin.to_string(),"asof":context.asof.to_string()
+            "start":context.begin.to_string(),"asof":context.asof.to_string(),
+            "g6_delayed":context.g6_delayed
         });
         // Quote preparation can take long enough for another client to edit the pool.
         let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;

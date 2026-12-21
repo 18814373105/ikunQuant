@@ -287,6 +287,7 @@ mod tests {
             &dates[0],
             Some(&p.members),
             &Default::default(),
+            Default::default(),
         )
         .unwrap();
         let r = Report {

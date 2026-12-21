@@ -3,10 +3,26 @@ import { registerHooks } from "node:module";
 import test from "node:test";
 import {
   comparisonCurve,
+  dateTicks,
   drawdown,
   drawdownPercent,
+  holdCurve,
   metrics,
+  versionDescription,
+  versionLabel,
 } from "../src/experimentMetrics.ts";
+
+test("前复权回测与旧版现金分红报告分别说明口径", () => {
+  assert.equal(versionLabel(7), "等比前复权");
+  assert.match(versionDescription(7), /等比前复权开盘价/);
+  assert.doesNotMatch(versionDescription(7), /计入应收/);
+  assert.equal(versionLabel(6), "前复权回测");
+  assert.match(versionDescription(6), /前复权开盘价/);
+  assert.match(versionDescription(6), /不另计现金分红/);
+  assert.doesNotMatch(versionDescription(6), /计入应收/);
+  assert.match(versionDescription(5), /未复权开盘价/);
+  assert.match(versionDescription(5), /计入应收/);
+});
 
 const [a, b, c, d] = ["2025-01-02", "2025-01-03", "2025-01-06", "2025-01-07"];
 
@@ -194,15 +210,76 @@ test("初始资金或重基首日权益为零时不生成对比曲线", () => {
   assert.deepEqual(comparisonCurve([first, zeroEquity]).data, []);
 });
 
-test("交易整笔归入买入月，分开统计已实现和持仓贡献，不修改原成交", async (t) => {
-  // Vite 支持省略扩展名。仅在这项测试加载模块时为 Node 补全本地引用。
-  const hook = registerHooks({
-    resolve(specifier, context, next) {
-      return next(specifier === "./types" ? "./types.ts" : specifier, context);
+// Vite 支持省略扩展名。仅在加载下面两个模块时为 Node 补全本地引用。
+const hook = registerHooks({
+  resolve(specifier, context, next) {
+    return next(specifier === "./types" ? "./types.ts" : specifier, context);
+  },
+});
+const { tradeContribution } = await import("../src/backtestMonth.ts");
+const { memberPerformance } = await import("../src/tradeSort.ts");
+hook.deregister();
+
+test("日线反转个股盈亏包含送转后的份额、分红和双边成本", () => {
+  const [row] = memberPerformance({
+    portfolio: { members: [{ code: "A" }] },
+    trades: [{
+      code: "A", qty: 100, price: 10, buy_cost: 0.6,
+      adjustments: [{ date: "2025-01-01", units: 200, income: 100 }],
+      sold: "2025-02-03", exit: 5, sell_cost: 1.1,
+    }],
+  });
+  assert.ok(Math.abs(row.profit - 98.3) < 1e-8);
+});
+
+test("日线反转个股收益率按累计买入金额加权，计入未平仓盈亏", () => {
+  const rows = memberPerformance({
+    portfolio: { members: [{ code: "A" }, { code: "B" }] },
+    trades: [
+      { code: "A", price: 10, qty: 100, sold: b, exit: 12 },
+      { code: "A", price: 20, qty: 100, mark: 19 },
+    ],
+  });
+  assert.deepEqual(rows, [
+    { code: "A", count: 2, bought: 3000, profit: 100, returnPct: (100 / 3000) * 100 },
+    { code: "B", count: 0, bought: 0, profit: 0, returnPct: null },
+  ]);
+});
+
+test("动态平衡按实际成交和期末权重计算个股收益，忽略未成交计划", () => {
+  const rows = memberPerformance({
+    portfolio: { members: [{ code: "A" }, { code: "B" }, { code: "C" }] },
+    equity: [{ value: 5000 }],
+    balance: {
+      weights: [{ A: 24, B: 0, C: 0 }],
+      dividends: { A: 20, B: 5 },
+      plans: [
+        {
+          orders: [
+            { code: "A", amount: 1000, qty: 100, price: 10 },
+            { code: "B", amount: 500, qty: 50, price: 10 },
+            { code: "C", amount: 100, qty: 0, price: 30 },
+          ],
+        },
+        {
+          orders: [
+            { code: "A", amount: 1500, qty: 50, price: 20 },
+            { code: "B", amount: -500, qty: 50, price: 9 },
+          ],
+        },
+        { orders: [{ code: "A", amount: -950, qty: 50, price: 18 }] },
+        { orders: [{ code: "A", amount: 500, qty: 0, price: null }] },
+      ],
     },
   });
-  t.after(() => hook.deregister());
-  const { tradeContribution } = await import("../src/backtestMonth.ts");
+  assert.deepEqual(rows, [
+    { code: "A", count: 2, bought: 2000, profit: 120, returnPct: 6 },
+    { code: "B", count: 1, bought: 500, profit: -45, returnPct: -9 },
+    { code: "C", count: 0, bought: 0, profit: 0, returnPct: null },
+  ]);
+});
+
+test("交易整笔归入买入月，分开统计已实现和持仓贡献，不修改原成交", () => {
   const carried = {
     bought: "2024-12-27",
     sold: a,
@@ -233,4 +310,26 @@ test("交易整笔归入买入月，分开统计已实现和持仓贡献，不�
     unrealized: -50,
     closed: 2,
   });
+});
+
+test("日期刻度保留首末交易日，短序列完整展示，长序列只限制标签数量", () => {
+  const dates = Array.from({ length: 2450 }, (_, i) => ({ date: String(i) }));
+  assert.deepEqual(dateTicks([]), []);
+  assert.deepEqual(dateTicks(dates.slice(0, 2)), ["0", "1"]);
+  const ticks = dateTicks(dates);
+  assert.equal(ticks.length, 32);
+  assert.equal(ticks[0], "0");
+  assert.equal(ticks.at(-1), "2449");
+  assert.equal(new Set(ticks).size, ticks.length);
+  assert.equal(dates.length, 2450);
+});
+
+test("持有对照按日期匹配，首日盈亏计入收益，缺失估值不跨日填充", () => {
+  const points = [a, b, c].map((date) => ({ date }));
+  const hold = [{ date: a, value: 1050 }, { date: c, value: 970 }];
+  assert.deepEqual(holdCurve(points, hold, 1000, false), [1050, null, 970]);
+  const values = holdCurve(points, hold, 1000, true);
+  near(values[0], 5);
+  assert.equal(values[1], null);
+  near(values[2], -3);
 });

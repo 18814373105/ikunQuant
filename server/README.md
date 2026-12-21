@@ -60,7 +60,7 @@ Mailpit 命令可使用已安装的可执行文件。在本次调试工作区，
 
 ### 研究实验
 
-`run_experiment` 接收独立的 `draft`，共有实验名称、成分代码与名称、初始资金和回测年数。日线反转额外传 `cap`、`filters`、`giveback`。动态平衡额外传 `mode`（`full` 或 `half`）和按六位代码索引的 `allocations`。每项包含 `target`（目标仓位百分数）和 `threshold`（允许偏离百分点），例如 `{"target":10,"threshold":5}`。目标仓位须为正。桌面端将空偏离提交为 `threshold: 0`，该成分仅参与首次建仓并持续计入总权益，后续不触发调仓，也不产生跟随委托。两组参数不能混用。每次成功都追加一份独立实验，可同名。返回值与 `experiment {id}` 一致，包括 `id`、`name`、`favorite`、`version` 和 `report`。展示名与报告中运行时的名称分开保存。版本 1 是旧实验，版本 2 的 `report.basis` 包含固定预热起点、计划起点和上证收盘快照。新实验统一按估值日倒推年数并额外预热 150 个自然日，保留原买卖及期初持仓规则。
+`run_experiment` 接收独立的 `draft`，共有实验名称、成分代码与名称、初始资金。日线反转额外传 `cap`、`filters`、`giveback`。动态平衡额外传 `mode`（`full` 或 `half`）和按六位代码索引的 `allocations`。每项包含 `target`（目标仓位百分数）和 `threshold`（允许偏离百分点），例如 `{"target":10,"threshold":5}`。目标仓位须为正。桌面端将空偏离提交为 `threshold: 0`，该成分仅参与首次建仓并持续计入总权益，后续不触发调仓，也不产生跟随委托。两组参数不能混用。区间由与 `draft` 并列的 `years` 指定，省略或 0 表示最长可用区间，另可选 1、3、5、10 年。兼容旧版草稿内的年数。相同标的代码集合及资金、策略参数共用编号，名称不参与匹配。默认复用已有区间结果，命中时返回 `reused: true`。传 `reuse: false` 可重算并更新所选区间。返回值，包括 `id`、`name`、`favorite`、`version` 和 `report`。展示名与报告中运行时的名称分开保存。版本 1 是旧实验，版本 2 的 `report.basis` 包含固定预热起点、计划起点和上证收盘快照。固定年数时按估值日倒推年数并额外预热 150 个自然日，保留原买卖及期初持仓规则。
 
 - `experiments` 使用 `offset` 和 `limit` 读取分页摘要，每页 1–100 条。可传 `query`（名称、标的或 `#编号`）、`favorite`、`years`、`strategy`（`balance` 或 `reversal`）、`sort`（`id`、`return` 或 `drawdown`）和 `descending`，默认按编号倒序。
 - `update_experiment` 接收 `id` 和要改的 `name` 或 `favorite`，只更改检索表并返回最新摘要。使用 `delete_experiment {id}` 永久删除指定实验。

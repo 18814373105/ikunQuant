@@ -1,5 +1,7 @@
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { Toggle } from "@/components/ui/toggle";
+import { Label } from "@/components/ui/label";
+import { Switch } from "@/components/ui/switch";
 import {
   Select,
   SelectTrigger,
@@ -31,11 +33,12 @@ import {
   type Report,
   type ResearchReport,
   type Trade,
+  tradeValue,
   money,
   cname,
   color,
 } from "./types";
-import { drawdown, drawdownPercent, metrics } from "./experimentMetrics";
+import { drawdown, drawdownPercent, holdCurve, metrics } from "./experimentMetrics";
 
 import { invoke } from "./api";
 import { PanelHead, signed } from "./Sheets";
@@ -70,22 +73,25 @@ export function EquityReview({
     point = points[i],
     last = points[n - 1];
   const research = "bars" in r;
-  const indexOnly = research && !hold;
+  const passiveAccount = "balance" in r ? r.balance.hold : "hold" in r ? r.hold : undefined;
+  const [showPassive, setShowPassive] = useState(true);
+  const indexOnly = research && !hold && !passiveAccount?.length;
   const stored = "basis" in r ? r.basis?.benchmark : undefined;
   const [symbol, setSymbol] = useState(
     hold ? "hold" : stored ? "sh000001" : "sh000300",
   );
   const [unit, setUnit] = useState<"%" | "元">("%");
-  const [quotes, setQuotes] = useState<Record<string, number>>({});
+  const [liveQuotes, setQuotes] = useState<Record<string, number>>();
   const [status, setStatus] = useState("");
   const [error, setError] = useState("");
   const [attempt, retry] = useState(0);
   const firstDate = points[0].date,
     lastDate = last.date;
   const frozen = symbol === "sh000001" ? stored : undefined;
+  const quotes = frozen ?? liveQuotes;
   useEffect(() => {
     let active = true;
-    setQuotes(frozen ?? {});
+    setQuotes(undefined);
     setError("");
     if (frozen) {
       setStatus(
@@ -124,18 +130,11 @@ export function EquityReview({
     [research, points, capital],
   );
   const percent = unit === "%";
-  const base = quotes[firstDate];
+  const base = quotes?.[firstDate];
   const benchmark = useMemo(() => {
-    // Hold starts with the exact opening fills. Include its first day's gain or loss.
-    if (symbol === "hold" && hold) {
-      return points.map((p, i) => {
-        const held = hold[i];
-        if (held?.date !== p.date) return null;
-        return percent ? (held.value / capital - 1) * 100 : held.value;
-      });
-    }
+    if (symbol === "hold" && hold) return holdCurve(points, hold, capital, percent);
     return points.map((p) => {
-      const close = quotes[p.date];
+      const close = quotes?.[p.date];
       if (!base || !close) return null;
       return percent ? (close / base - 1) * 100 : (capital * close) / base;
     });
@@ -147,6 +146,14 @@ export function EquityReview({
     : selected.value;
   const benchmarkValue = benchmark[readIndex];
   const delta = benchmarkValue === null ? null : strategyValue - benchmarkValue;
+  const passive = useMemo(
+    () => showPassive && passiveAccount?.length
+      ? holdCurve(points, passiveAccount, capital, percent)
+      : undefined,
+    [showPassive, passiveAccount, points, capital, percent],
+  );
+  const heldValue = passive?.[readIndex];
+  const vsHold = heldValue == null ? null : strategyValue - heldValue;
   const valueLabel = (v: number | null) =>
     v === null ? "—" : percent ? signed(v) + "%" : "¥" + money(v);
   const csi = research ? "沪深300 · 联网" : "沪深300";
@@ -172,10 +179,7 @@ export function EquityReview({
               )?.close;
               return {
                 t,
-                v:
-                  ((t.sold === point.date ? t.exit : (mark ?? t.price)) -
-                    t.price) *
-                  t.qty,
+                v: tradeValue(t, t.sold === point.date ? t.exit : (mark ?? t.price), point.date),
               };
             })
             .sort((a, b) => Math.abs(b.v) - Math.abs(a.v))
@@ -186,23 +190,37 @@ export function EquityReview({
     <section className="researchchart flex min-h-0 flex-1 flex-col gap-4 overflow-auto [&_.equityPlot]:min-h-56">
       <PanelHead title={title}>
         {extraAction}
+        {!!passiveAccount?.length && (
+          <Label
+            className="mr-2 h-8 cursor-pointer whitespace-nowrap font-control"
+            title={"balance" in r
+              ? "按首次实际建仓持有至回测结束，保留余款，不再调仓"
+              : "本金等分且不超过单只上限，各标的首次可买时按整手买入，余款留作现金"}
+          >
+            买入并持有
+            <Switch checked={showPassive} onCheckedChange={setShowPassive} />
+          </Label>
+        )}
         <Select
           value={symbol || "none"}
           onValueChange={(value) => {
-            setQuotes({});
+            setQuotes(undefined);
             setSymbol(value === "none" ? "" : value);
           }}
         >
           <SelectTrigger
             size="sm"
+            className="w-30 font-control"
             aria-label={indexOnly ? "指数基准" : hold ? "对照基准" : "对比指数"}
           >
-            <SelectValue />
+            <SelectValue>
+              {symbol === "sh000300" ? "沪深300" : symbol === "sh000001" ? "上证指数" : undefined}
+            </SelectValue>
           </SelectTrigger>
           <SelectContent>
             {!indexOnly && (
               <SelectGroup>
-                <SelectItem value="none">不对比</SelectItem>
+                <SelectItem value="none">{passiveAccount ? "不对比指数" : "不对比"}</SelectItem>
                 {hold && <SelectItem value="hold">买入并持有</SelectItem>}
               </SelectGroup>
             )}
@@ -224,10 +242,17 @@ export function EquityReview({
             if (u === "%" || u === "元") setUnit(u);
           }}
         >
-          <ToggleGroupItem value="%">%</ToggleGroupItem>
-          <ToggleGroupItem value="元">元</ToggleGroupItem>
+          <ToggleGroupItem value="%" title="收益率（%）">收益率</ToggleGroupItem>
+          <ToggleGroupItem value="元" title="权益金额（元）">金额</ToggleGroupItem>
         </ToggleGroup>
       </PanelHead>
+      {"hold_error" in r && r.hold_error && (
+        <CardContent>
+          <Alert variant="warning"><AlertDescription>
+            买入并持有对照不可用 · {r.hold_error}
+          </AlertDescription></Alert>
+        </CardContent>
+      )}
       {original && (
         <>
           <CardContent className="ddStats grid grid-cols-2 items-center gap-3 tabular-nums @xl:grid-cols-4 [&_b]:block [&_b]:text-xl [&_b]:font-semibold">
@@ -282,6 +307,22 @@ export function EquityReview({
           <span className="max-w-32 truncate">{seriesName}</span>
           <strong>{valueLabel(strategyValue)}</strong>
         </span>
+        {passive && (
+          <>
+            <span className="flex items-center gap-1.5">
+              <i className="w-5 border-t-2 border-dashed border-negative" />
+              买入并持有
+              <strong>{valueLabel(passive[readIndex])}</strong>
+            </span>
+            {vsHold !== null && (
+              <span className="flex items-center gap-1.5">
+                较持有<strong className={color(vsHold)}>
+                  {signed(vsHold)}{percent ? " 个百分点" : " 元"}
+                </strong>
+              </span>
+            )}
+          </>
+        )}
         {symbol && (
           <>
             <span className="flex items-center gap-1.5">
@@ -289,8 +330,8 @@ export function EquityReview({
               {indexName}
               <strong>{valueLabel(benchmarkValue)}</strong>
             </span>
-            <span>
-              {percent ? "收益差" : "权益差"}　
+            <span className="flex items-center gap-1.5">
+              {passive ? "较指数" : percent ? "收益差" : "权益差"}
               <strong className={delta === null ? undefined : color(delta)}>
                 {delta === null
                   ? "—"
@@ -305,6 +346,7 @@ export function EquityReview({
         capital={capital}
         percent={percent}
         benchmark={symbol ? benchmark : undefined}
+        passive={passive}
         indexName={indexName}
         episode={research ? episode : undefined}
         focused={focused}

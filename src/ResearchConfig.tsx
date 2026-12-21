@@ -29,8 +29,6 @@ import {
   Field,
   FieldGroup,
   FieldLabel,
-  FieldLegend,
-  FieldSet,
 } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Spinner } from "@/components/ui/spinner";
@@ -38,6 +36,7 @@ import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import {
   AmountField,
   MemberFields,
+  useListedCodes,
   StrategyFields,
   validAmount,
 } from "./StrategyFields";
@@ -72,6 +71,8 @@ export function SelectMembers({
   const [pools, setPools] = useState<StockPool[]>([]);
   const [error, setError] = useState("");
   const [attempt, retry] = useState(0);
+  const available = [...universe, ...pools.flatMap((p) => p.members)];
+  const listed = useListedCodes(open ? available : []);
   useEffect(() => {
     if (!open) return;
     let active = true;
@@ -79,7 +80,7 @@ export function SelectMembers({
     setPools([]);
     invoke<StockPool[]>("stock_pools")
       .then((items) => {
-        if (active) setPools(items);
+        if (active) setPools(items.map((p) => p.id ? p : { ...p, name: "直接添加的标的" }));
       })
       .catch((e) => {
         if (active) setError(String(e));
@@ -125,7 +126,7 @@ export function SelectMembers({
           />
         )}
         <MemberFields
-          universe={[...universe, ...pools.flatMap((p) => p.members)]}
+          universe={available.filter((m) => listed.has(m.code))}
           members={selection}
           change={setSelection}
           pending={resolving ? "resolve" : null}
@@ -147,16 +148,17 @@ export function SelectMembers({
               <DropdownMenuContent align="start">
                 <DropdownMenuGroup>
                   {pools.map((p) => {
-                    const added = p.members.filter(
-                      (m) => !selectedCodes.has(m.code),
-                    ).length;
+                    const incoming = p.members.filter(
+                      (m) => listed.has(m.code) && !selectedCodes.has(m.code),
+                    );
+                    const added = incoming.length;
                     return (
                       <DropdownMenuItem
                         key={p.id}
                         disabled={!added}
                         onSelect={() =>
                           setSelection(
-                            uniqueStocks([...selection, ...p.members]),
+                            uniqueStocks([...selection, ...incoming]),
                           )
                         }
                       >
@@ -167,7 +169,7 @@ export function SelectMembers({
                           {added
                             ? "新增 " + added + " 只"
                             : p.members.length
-                              ? "已全部选中"
+                              ? "无可新增标的"
                               : "空池"}
                         </small>
                       </DropdownMenuItem>
@@ -197,17 +199,19 @@ export function YearOptions({
   years,
   change,
   disabled,
+  compact = false,
 }: {
   years: number;
   change: (n: number) => void;
   disabled: boolean;
+  compact?: boolean;
 }) {
   return (
     <ToggleGroup
       type="single"
       variant="outline"
       aria-label="回测区间"
-      className="w-full"
+      className={compact ? "w-full" : "w-fit"}
       disabled={disabled}
       value={String(years)}
       onValueChange={(value) => {
@@ -216,7 +220,7 @@ export function YearOptions({
     >
       {[1, 3, 5, 10].map((y) => (
         <ToggleGroupItem key={y} value={String(y)} className="flex-1">
-          {y} 年
+          {compact ? "" : "近 "}{y} 年
         </ToggleGroupItem>
       ))}
     </ToggleGroup>
@@ -227,14 +231,12 @@ export function ResearchConfig({
   draft,
   configure,
   switchStrategy,
-
   run,
   running,
 }: {
   draft: ResearchDraft;
   configure: (draft: ResearchDraft) => void;
   switchStrategy: () => void;
-
   run: () => void;
   running: boolean;
 }) {
@@ -297,14 +299,6 @@ export function ResearchConfig({
               change={(capital) => configure({ ...draft, capital })}
             />
           )}
-          <FieldSet className="gap-2">
-            <FieldLegend variant="label">回测区间</FieldLegend>
-            <YearOptions
-              years={draft.years}
-              change={(years) => configure({ ...draft, years })}
-              disabled={running}
-            />
-          </FieldSet>
           {balance ? (
             <BalanceMode
               draft={draft}

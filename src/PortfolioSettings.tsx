@@ -19,6 +19,7 @@ import { allocationTotals, limits } from "./allocation";
 import { Sheet } from "./Sheets";
 import {
   balanceModes,
+  weightBasis,
   filterNames,
   money,
   strategyLabels,
@@ -124,7 +125,7 @@ export function PortfolioSettings({
       {"allocations" in p ? (
         <>
           <p>
-            {balanceModes[p.mode]} · 目标现金{" "}
+            {weightBasis(p.fixed_capital)} · {balanceModes[p.mode]} · 初始现金{" "}
             {allocationTotals(p.allocations).cash}%
           </p>
 
@@ -145,7 +146,7 @@ export function PortfolioSettings({
                     <TableCell>
                       {a.threshold === 0 ? "—" : "±" + a.threshold}
                     </TableCell>
-                    <TableCell>{limits(a)}</TableCell>
+                    <TableCell>{limits(a, p.fixed_capital)}</TableCell>
                   </TableRow>
                 );
               })}

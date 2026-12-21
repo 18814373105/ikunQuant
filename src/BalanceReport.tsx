@@ -1,5 +1,6 @@
-import { Fragment, useMemo, useRef, useState } from "react";
-import { ChevronLeft, ChevronRight, Info } from "lucide-react";
+import { Fragment, memo, useCallback, useMemo, useRef, useState } from "react";
+import { ChevronLeft, ChevronRight, Info, Target } from "lucide-react";
+import { reviewPlan } from "./allocation";
 import {
   Accordion,
   AccordionContent,
@@ -30,12 +31,15 @@ import {
 import { Separator } from "@/components/ui/separator";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { TableCell, TableRow } from "@/components/ui/table";
-import { BalanceWeights } from "./BalanceWeights";
+import { versionDescription } from "./experimentMetrics";
 import { EquityReview } from "./EquityReview";
+import { MemberPerformance, useMemberPerformance } from "./MemberPerformance";
 import { Sheet, signed } from "./Sheets";
 import {
   balanceModes,
+  weightBasis,
   cname,
+  color,
   money,
   px,
   type BalanceOrder,
@@ -80,35 +84,43 @@ function NoRecords({ text }: { text: string }) {
   );
 }
 
-export function BalanceReport({ report }: Props) {
+export const BalanceReport = memo(function BalanceReport({ report }: Props) {
+  const performance = useMemberPerformance(report);
   const { plans } = report.balance;
   const [tab, setTab] = useState("overview");
   const [planIndex, setPlanIndex] = useState(plans.length - 1);
   const reviewTab = useRef<HTMLButtonElement>(null);
-  function review(index: number) {
+  const review = useCallback((index: number) => {
     setPlanIndex(index);
     setTab("plans");
     reviewTab.current?.focus();
-  }
+  }, []);
   return (
-    <Tabs value={tab} onValueChange={setTab} className="min-w-0 gap-4">
-      <TabsList aria-label="动态平衡回测视图">
-        <TabsTrigger value="overview">组合表现</TabsTrigger>
-        <TabsTrigger value="weights">权重变化</TabsTrigger>
-        <TabsTrigger value="plans" ref={reviewTab} className="scroll-mt-20">
-          调仓复盘
-        </TabsTrigger>
-        <TabsTrigger value="orders">成交明细</TabsTrigger>
-      </TabsList>
-      <TabsContent value="overview" className="flex min-w-0 flex-col gap-4">
+    <Tabs
+      value={tab}
+      onValueChange={setTab}
+      className="relative min-w-0 gap-4"
+    >
+      <div className="sticky -top-5 z-20 -my-2 flex bg-background py-2 max-[541px]:-top-2.5 xl:-top-6">
+        <TabsList aria-label="动态平衡回测视图">
+          <TabsTrigger value="overview">组合表现</TabsTrigger>
+          <TabsTrigger value="performance">个股贡献</TabsTrigger>
+          <TabsTrigger value="plans" ref={reviewTab} className="scroll-mt-20">
+            调仓复盘
+          </TabsTrigger>
+          <TabsTrigger value="orders">成交明细</TabsTrigger>
+        </TabsList>
+      </div>
+      <TabsContent
+        value="overview"
+        forceMount
+        inert={tab !== "overview"}
+        className="balance-chart-panel flex min-w-0 flex-col gap-4"
+      >
         <Overview report={report} review={review} />
       </TabsContent>
-      <TabsContent value="weights" className="min-w-0">
-        {report.equity.length ? (
-          <BalanceWeights report={report} />
-        ) : (
-          <NoRecords text="暂无权重数据" />
-        )}
+      <TabsContent value="performance" className="min-w-0">
+        <MemberPerformance {...performance} />
       </TabsContent>
       <TabsContent value="plans" className="min-w-0">
         {plans.length ? (
@@ -122,9 +134,9 @@ export function BalanceReport({ report }: Props) {
       </TabsContent>
     </Tabs>
   );
-}
+});
 
-function Overview({
+const Overview = memo(function Overview({
   report,
   review,
 }: Props & { review: (index: number) => void }) {
@@ -143,6 +155,7 @@ function Overview({
   return (
     <>
       <div className="flex flex-wrap items-center gap-2">
+        <Badge variant="outline">{weightBasis(portfolio.fixed_capital)}</Badge>
         <Badge variant="secondary">建仓成交 {initialFills} 笔</Badge>
         <Badge variant="secondary">调仓计划 {rebalances.length} 次</Badge>
         <Badge variant="secondary">调仓成交 {fills} 笔</Badge>
@@ -168,12 +181,22 @@ function Overview({
       <Accordion type="multiple">
         <AccordionItem value="rules">
           <AccordionTrigger>
-            交易规则与统计口径 · {balanceModes[portfolio.mode]}
+            交易规则与统计口径 · {weightBasis(portfolio.fixed_capital)} · {balanceModes[portfolio.mode]}
           </AccordionTrigger>
           <AccordionContent className="flex flex-col gap-2">
             <p>
-              首个共同可交易日开盘按目标权重建仓。收盘权重以含现金的总权益为分母。
+              首个共同可交易日开盘按目标权重建仓。
+              {portfolio.fixed_capital
+                ? "偏离和调仓金额均按初始本金计算，超出目标的资金留作现金。"
+                : "偏离和调仓金额均按含现金的收盘总权益计算。"}
             </p>
+            {(report.basis?.version ?? 0) >= 3 ? (
+              <p>{versionDescription(report.basis!.version)}</p>
+            ) : report.balance.dividends && (
+              <p>
+                A 股按未复权价格成交和估值。除权除息日开盘前，按前一日持仓计入税前现金分红和送转股，零碎股向下取整。买入并持有采用相同口径。未模拟配股和到账延迟。
+              </p>
+            )}
             <p>
               有偏离阈值的标的参与调仓，同日合并为一份计划。仅建仓的标的保持份额不变。停牌时沿用最近有效价格估值，暂停生成计划。
               {portfolio.mode === "full"
@@ -181,7 +204,7 @@ function Overview({
                 : "计划权重取当前权重和目标值的中点。"}
             </p>
             <p>
-              理论金额按信号日权益计算，下个可交易日开盘先卖后买，停牌顺延，未成交前不重复下单。卖款到账后可用，资金不足时按待买金额比例分配，按整手向下取整，余款留作现金。
+              下个可交易日开盘先卖后买，停牌顺延，未成交前不重复下单。卖款到账后可用，资金不足时按待买金额比例分配，按整手向下取整，余款留作现金。
             </p>
             {initial && finalHold && (
               <p>
@@ -192,7 +215,7 @@ function Overview({
               </p>
             )}
             <p>
-              累计收益以初始资金为基准，年化按首末估值日的日历天数折算。指数从首日收盘价起算。未计税费、滑点和涨跌停限制。
+              累计收益以初始资金为基准，年化按首末估值日的日历天数折算。指数从首日收盘价起算。{(report.basis?.version ?? 0) < 3 && "未计税费、滑点和涨跌停限制。"}
             </p>
           </AccordionContent>
         </AccordionItem>
@@ -223,11 +246,7 @@ function Overview({
       </Accordion>
     </>
   );
-}
-
-function planName(plan: BalancePlan) {
-  return plan.kind === "initial" ? "首次建仓" : "再平衡";
-}
+});
 
 function executions(plan: BalancePlan, planIndex: number): Execution[] {
   return plan.orders
@@ -253,13 +272,15 @@ function PlanReview({
   const initial = plan.kind === "initial";
   const active = executions(plan, index);
   const { portfolio } = report;
+  const result = reviewPlan(report, plan);
+  const triggers = plan.orders.filter((o) => o.triggered);
   return (
-    <Card className="min-w-0 gap-4">
+    <Card className="@container min-w-0 gap-4">
       <CardHeader>
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <CardTitle>
-              {initial ? "首次建仓" : balanceModes[portfolio.mode]}
+              {initial ? "首次建仓" : "第 " + index + " 次调仓"}
             </CardTitle>
             <Status status={plan.status} />
           </div>
@@ -278,17 +299,26 @@ function PlanReview({
               onValueChange={(v) => change(Number(v))}
             >
               <SelectTrigger aria-label="选择调仓计划">
-                <SelectValue />
+                <SelectValue>{plan.date} · {initial ? "建仓日" : "触发日"}</SelectValue>
               </SelectTrigger>
               <SelectContent position="popper" align="end">
                 <SelectGroup>
-                  {plans
-                    .map((entry, i) => (
+                  {plans.map((entry, i) => {
+                    const causes = entry.orders.filter((o) => o.triggered);
+                    const first = causes[0];
+                    return (
                       <SelectItem key={i} value={String(i)}>
-                        {entry.date} · {planName(entry)}
+                        {entry.date} · {entry.kind === "initial" ? "首次建仓" : "第 " + i + " 次调仓"}
+                        {first && (
+                          <span className="ml-2 text-muted-foreground">
+                            {cname(portfolio, first.code)}
+                            {causes.length > 1 ? " 等 " + causes.length + " 只触发"
+                              : first.before > first.target ? " 触及上限" : " 触及下限"}
+                          </span>
+                        )}
                       </SelectItem>
-                    ))
-                    .reverse()}
+                    );
+                  }).reverse()}
                 </SelectGroup>
               </SelectContent>
             </Select>
@@ -303,37 +333,134 @@ function PlanReview({
             </Button>
           </ButtonGroup>
         </div>
-        {plans.length === 1 && initial && (
-          <CardDescription>建仓后未触发调仓</CardDescription>
-        )}
+        <CardDescription className="flex flex-wrap items-center gap-x-3 gap-y-1">
+          <span>{initial ? "按目标仓位首次买入" : balanceModes[portfolio.mode]}</span>
+          <span>{weightBasis(portfolio.fixed_capital)}</span>
+          <span>{initial ? "初始资金" : "触发日权益"} ¥{money(plan.value)}</span>
+          {plans.length === 1 && initial && <span>建仓后未触发调仓</span>}
+        </CardDescription>
       </CardHeader>
-      <CardContent className="grid grid-cols-3 gap-2 tabular-nums [&_b]:block [&_b]:wrap-anywhere">
-        <div>
-          <small>计划权益 / 元</small>
-          <b>{money(plan.value)}</b>
+      <CardContent className="flex min-w-0 flex-col gap-4 tabular-nums">
+        {!initial && (
+          <div className="flex items-start gap-3 rounded-lg bg-warning/5 px-4 py-3 text-sm">
+            <Target className="mt-0.5 size-4 shrink-0 text-warning" />
+            <div className="flex min-w-0 flex-col gap-1">
+              {triggers.map((o) => {
+                const high = o.before > o.target;
+                const limit = high ? o.target + o.threshold : o.target - o.threshold;
+                return (
+                  <div key={o.code} className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
+                    <strong>{cname(portfolio, o.code)}</strong>
+                    <span>{portfolio.fixed_capital ? "占初始本金" : "收盘仓位"}</span>
+                    <strong className="text-warning">{money(o.before)}%</strong>
+                    <span>触及{high ? "上限" : "下限"} {money(limit)}%</span>
+                    <span className="text-muted-foreground">
+                      目标 {money(o.target)}% · 实际偏离 {signed(o.before - o.target)} 个百分点
+                    </span>
+                  </div>
+                );
+              })}
+              {!triggers.length && <span>这份快照未记录触发标的</span>}
+              <small>
+                {portfolio.mode === "full" ? "所有参与调仓的标的向目标仓位调整" : "所有参与调仓的标的修正一半偏差"}，先卖后买。
+              </small>
+            </div>
+          </div>
+        )}
+        <div className="grid grid-cols-2 gap-4 @3xl:grid-cols-[1fr_1fr_0.85fr_1.6fr] [&_b]:block [&_b]:text-lg [&_b]:font-semibold">
+          <div>
+            <small>买入成交 · {result.buys} 笔</small>
+            <b className={result.buys ? "text-positive" : undefined}>¥{money(result.bought)}</b>
+          </div>
+          <div>
+            <small>卖出成交 · {result.sells} 笔</small>
+            <b className={result.sells ? "text-negative" : undefined}>¥{money(result.sold)}</b>
+          </div>
+          <div>
+            <small>交易成本</small>
+            <b>¥{money(result.costs)}</b>
+          </div>
+          <div>
+            <small>{plan.status === "pending" ? "执行前现金 → 当前现金" : "执行前现金 → 执行后现金"}</small>
+            <b>¥{money(plan.cash_before)} <span className="text-muted-foreground">→</span> ¥{money(plan.cash_after)}</b>
+          </div>
         </div>
-        <div>
-          <small>执行前现金 / 元</small>
-          <b>{money(plan.cash_before)}</b>
-        </div>
-        <div>
+        <Separator />
+        <div className="flex flex-wrap items-baseline justify-between gap-2">
+          <CardTitle>成交与实际仓位</CardTitle>
           <small>
-            {plan.status === "pending" ? "期末现金" : "执行后现金"} / 元
+            {initial ? "建仓前空仓" : plan.date + " 收盘"}
+            {result.lastFill ? " → " + result.lastFill + " 收盘" : " · 暂无成交"}
+            {" · 按总权益计算"}
           </small>
-          <b>{money(plan.cash_after)}</b>
         </div>
-      </CardContent>
-      <CardContent className="flex min-w-0 flex-col gap-3">
-        <PlanTargets plan={plan} name={(code) => cname(portfolio, code)} />
-      </CardContent>
-      <Separator />
-      <CardContent className="flex min-w-0 flex-col gap-3">
-        <CardTitle>逐笔执行 · {active.length} 笔委托</CardTitle>
-        <Executions
-          plans={plans}
-          nameFor={(code) => cname(portfolio, code)}
-          rows={active}
-        />
+        <Sheet label="成交与实际仓位" columns={[
+          "标的", "成交量 / 股或份", "成交额 / 元", initial ? "建仓前" : "调仓前",
+          initial ? "建仓后" : "调仓后", "变化 / 百分点",
+        ]}>
+          {result.rows.map(({ order: o, before, after, gross }) => {
+            const buy = o.amount > 0;
+            const delta = before == null || after == null ? null : after - before;
+            return (
+              <Fragment key={o.code}>
+                <TableRow data-state={o.triggered ? "selected" : undefined}>
+                  <TableCell>
+                    <div className="flex items-center gap-2">
+                      <span className="font-medium">{cname(portfolio, o.code)}</span>
+                      {o.triggered && <Badge variant="warning">触发</Badge>}
+                    </div>
+                    <small>{o.code}</small>
+                  </TableCell>
+                  <TableCell>
+                    {gross !== null ? (
+                      <>
+                        <div className="flex items-center justify-end gap-2">
+                          <Badge variant={buy ? "buy" : "sell"}>{buy ? "买入" : "卖出"}</Badge>
+                          <strong>{o.qty.toLocaleString("zh-CN")}</strong>
+                        </div>
+                        <small>{o.shares_before.toLocaleString("zh-CN")} → {o.shares_after.toLocaleString("zh-CN")}</small>
+                      </>
+                    ) : <Status status={o.status} />}
+                  </TableCell>
+                  <TableCell>
+                    {gross !== null ? (
+                      <>
+                        <div className="font-medium">{money(gross)}</div>
+                        <small>{o.day} · ¥{px(o.price!)}</small>
+                      </>
+                    ) : "—"}
+                  </TableCell>
+                  <TableCell>{before == null ? "—" : money(before) + "%"}</TableCell>
+                  <TableCell className="font-semibold">{after == null ? "—" : money(after) + "%"}</TableCell>
+                  <TableCell>
+                    {delta == null ? "—" : Math.abs(delta) < 0.005 ? "0.00" :
+                      <span className={color(delta)}>{signed(delta)}</span>}
+                  </TableCell>
+                </TableRow>
+                {o.status !== "filled" && o.status !== "unchanged" && (
+                  <TableRow>
+                    <TableCell colSpan={6} className="whitespace-normal text-warning">
+                      {o.status === "partial" && "部分成交 · "}
+                      计划{buy ? "买入" : "卖出"} ¥{money(Math.abs(o.amount))} · {o.reason}
+                    </TableCell>
+                  </TableRow>
+                )}
+              </Fragment>
+            );
+          })}
+        </Sheet>
+        <Accordion type="single" collapsible>
+          <AccordionItem value="details">
+            <AccordionTrigger>查看计划仓位、理论金额与逐笔成本</AccordionTrigger>
+            <AccordionContent className="flex flex-col gap-3">
+              {portfolio.fixed_capital && (
+                <small>计划仓位按初始本金 {money(portfolio.capital)} 元计算</small>
+              )}
+              <PlanTargets plan={plan} name={(code) => cname(portfolio, code)} />
+              <Executions plans={plans} nameFor={(code) => cname(portfolio, code)} rows={active} />
+            </AccordionContent>
+          </AccordionItem>
+        </Accordion>
       </CardContent>
     </Card>
   );
@@ -480,6 +607,7 @@ function Executions({
                 <div>
                   {o.price !== null && o.qty > 0 ? money(o.price * o.qty) : "—"}
                 </div>
+                {!!o.costs && <small className="block">成本 ¥{money(o.costs)}</small>}
                 {stopped ? (
                   <Badge variant="secondary">已取消</Badge>
                 ) : (

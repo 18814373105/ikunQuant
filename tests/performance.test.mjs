@@ -39,8 +39,8 @@ test("看板只按共同交易日合计权益和现金，日盈亏与各账户�
   ]);
   const series = commonCloses([a, b]);
   assert.deepEqual(series, [
-    { date: "2026-06-11", equity: 218, cash: 30 },
-    { date: "2026-06-12", equity: 226, cash: 0 },
+    { date: "2026-06-11", equity: 218, cash: 30, receivable: 0 },
+    { date: "2026-06-12", equity: 226, cash: 0, receivable: 0 },
   ]);
   const chart = performance(series, 90);
   assert.equal(chart[1].pnl, 8);
@@ -48,6 +48,22 @@ test("看板只按共同交易日合计权益和现金，日盈亏与各账户�
   assert.equal(monitorMetrics(a).daily, 21);
   assert.equal(monitorMetrics(b).daily, -3);
   assert.equal(monitorMetrics(a).gain, 30);
+});
+
+test("应收红利计入共同权益，单列且不增加可用现金或持仓", () => {
+  const a = monitor(1, [[10, 108, 3]]);
+  a.summary.receivable = 5;
+  a.weights = { "123456": 10000 / 108 };
+  const b = monitor(2, [[10, 102, 100]]);
+  b.summary.receivable = 2;
+  assert.deepEqual(commonCloses([a, b]), [
+    { date: "2026-06-10", equity: 210, cash: 103, receivable: 7 },
+  ]);
+  assert.deepEqual(allocation([a, b]), [
+    { name: "同一标的", amount: 100 },
+    { name: "应收红利", amount: 7 },
+    { name: "现金", amount: 103 },
+  ]);
 });
 
 test("空组合、待收盘、没有共同交易日和只有一个点不产生虚构收益", () => {

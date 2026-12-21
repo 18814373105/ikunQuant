@@ -57,7 +57,7 @@ import {
   validPercent,
   validThreshold,
 } from "./allocation";
-import { balanceModes, money, type BalanceDraft } from "./types";
+import { balanceModes, money, weightBasis, type BalanceDraft } from "./types";
 
 function PercentField({
   value,
@@ -128,7 +128,7 @@ function Totals({
           <Badge variant="destructive">超出 {-cash}%</Badge>
         ) : (
           <div className="flex flex-wrap items-center gap-x-2">
-            目标现金 <strong className="font-semibold">{cash}%</strong>
+            初始现金 <strong className="font-semibold">{cash}%</strong>
             {amount(cash)}
           </div>
         )}
@@ -254,9 +254,9 @@ function WeightFields({
                     {name}
                   </div>
                   <small>{code}</small>
-                  {limits(values[code]) !== "—" && (
+                  {limits(values[code], draft.fixed_capital) !== "—" && (
                     <small className="hidden whitespace-normal @max-[565px]/alloc:block">
-                      {limits(values[code])}
+                      {limits(values[code], draft.fixed_capital)}
                     </small>
                   )}
                 </TableCell>
@@ -283,7 +283,7 @@ function WeightFields({
                   </TableCell>
                 )}
                 <TableCell className="text-right whitespace-normal @max-[565px]/alloc:hidden">
-                  {limits(values[code])}
+                  {limits(values[code], draft.fixed_capital)}
                 </TableCell>
                 {remove && (
                   <TableCell>
@@ -372,34 +372,63 @@ export function BalanceMode({
   disabled: boolean;
 }) {
   return (
-    <FieldSet className="gap-2">
-      <FieldLegend variant="label">再平衡方式</FieldLegend>
-      <ToggleGroup
-        variant="outline"
-        type="single"
-        className="w-full"
-        value={draft.mode}
-        disabled={disabled}
-        aria-label="再平衡方式"
-        onValueChange={(mode) => {
-          if (mode === "half" || mode === "full") configure({ ...draft, mode });
-        }}
-      >
-        {(["full", "half"] as const).map((mode) => (
-          <Tooltip key={mode}>
-            <TooltipTrigger asChild>
-              <ToggleGroupItem className="flex-1" value={mode}>
-                {balanceModes[mode]}
-              </ToggleGroupItem>
-            </TooltipTrigger>
-            <TooltipContent>
-              目标 10%，当前 15% → 计划调至 {mode === "full" ? "10%" : "12.5%"}
-              。收盘触发，下一可交易日开盘先卖后买。
-            </TooltipContent>
-          </Tooltip>
-        ))}
-      </ToggleGroup>
-    </FieldSet>
+    <>
+      <FieldSet className="gap-2">
+        <FieldLegend variant="label">仓位计算基准</FieldLegend>
+        <ToggleGroup
+          type="single"
+          variant="outline"
+          size="sm"
+          className="w-full"
+          aria-label="仓位计算基准"
+          disabled={disabled}
+          value={draft.fixed_capital ? "initial" : "equity"}
+          onValueChange={(value) => {
+            if (value) configure({ ...draft, fixed_capital: value === "initial" });
+          }}
+        >
+          <ToggleGroupItem className="flex-1 px-1" value="equity">
+            {weightBasis(false)}
+          </ToggleGroupItem>
+          <ToggleGroupItem className="flex-1 px-1" value="initial">
+            {weightBasis(true)}
+          </ToggleGroupItem>
+        </ToggleGroup>
+        <FieldDescription>
+          {draft.fixed_capital
+            ? "目标和偏离按本金计算，余款留作现金，买入不超过可用资金。"
+            : "目标和偏离按当前总权益计算，盈亏会影响下次调仓金额。"}
+        </FieldDescription>
+      </FieldSet>
+      <FieldSet className="gap-2">
+        <FieldLegend variant="label">再平衡方式</FieldLegend>
+        <ToggleGroup
+          variant="outline"
+          type="single"
+          className="w-full"
+          value={draft.mode}
+          disabled={disabled}
+          aria-label="再平衡方式"
+          onValueChange={(mode) => {
+            if (mode === "half" || mode === "full") configure({ ...draft, mode });
+          }}
+        >
+          {(["full", "half"] as const).map((mode) => (
+            <Tooltip key={mode}>
+              <TooltipTrigger asChild>
+                <ToggleGroupItem className="flex-1" value={mode}>
+                  {balanceModes[mode]}
+                </ToggleGroupItem>
+              </TooltipTrigger>
+              <TooltipContent>
+                目标 10%，当前 15% → 计划调至 {mode === "full" ? "10%" : "12.5%"}
+                。收盘触发，下一可交易日开盘先卖后买。
+              </TooltipContent>
+            </Tooltip>
+          ))}
+        </ToggleGroup>
+      </FieldSet>
+    </>
   );
 }
 export function AllocationPanel({

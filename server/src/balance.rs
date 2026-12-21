@@ -1,4 +1,8 @@
-use crate::{engine, model::*};
+use crate::{
+    engine,
+    execution::{self, Actions as Distributions},
+    model::*,
+};
 use anyhow::{ensure, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -22,13 +26,25 @@ pub struct Allocation {
 pub struct BalanceDraft {
     pub name: String,
     pub capital: f64,
+    #[serde(default)]
     pub years: u32,
     pub members: Vec<DraftMember>,
     pub allocations: BTreeMap<String, Allocation>,
     pub mode: Mode,
+    // Omit the default so historical experiment keys remain valid.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub fixed_capital: bool,
 }
 
 impl BalanceDraft {
+    fn weight_base(&self, value: f64) -> f64 {
+        if self.fixed_capital {
+            self.capital
+        } else {
+            value
+        }
+    }
+
     pub fn validate(&self) -> Result<()> {
         ensure!(
             !self.name.trim().is_empty() && self.name.chars().count() <= 40,
@@ -38,7 +54,7 @@ impl BalanceDraft {
             self.capital.is_finite() && self.capital > 0.,
             "资金须为正数"
         );
-        ensure!([1, 3, 5, 10].contains(&self.years), "回测年限无效");
+        ensure!([0, 1, 3, 5, 10].contains(&self.years), "回测年限无效");
         ensure!(self.members.len() >= 2, "动态平衡至少需要两只标的");
         ensure!(
             self.allocations.len() == self.members.len(),
@@ -100,6 +116,8 @@ pub struct Order {
     pub day: Option<String>,
     pub price: Option<f64>,
     pub qty: u64,
+    #[serde(default)]
+    pub costs: f64,
     pub shares_before: u64,
     pub shares_after: u64,
 }
@@ -117,13 +135,18 @@ pub struct Plan {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct BalanceResult {
+    #[serde(default)]
+    pub shares: BTreeMap<String, u64>,
     pub plans: Vec<Plan>,
     pub weights: Vec<BTreeMap<String, f64>>,
     pub hold: Vec<Point>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub dividends: BTreeMap<String, f64>,
 }
 
 #[derive(Clone)]
 struct Account {
+    ledger: crate::dividends::Ledger,
     cash: f64,
     shares: BTreeMap<String, u64>,
 }
@@ -133,14 +156,26 @@ struct Account {
 const WEIGHT_EPS: f64 = 100. * 16. * f64::EPSILON;
 
 impl Account {
+    fn distribute(
+        &mut self,
+        code: &str,
+        date: &str,
+        event: &crate::market::Distribution,
+    ) -> Result<f64> {
+        let shares = self.shares.get_mut(code).unwrap();
+        let cash = self.ledger.accrue(code, date, *shares, event)?;
+        *shares = event.units(*shares);
+        Ok(cash)
+    }
+
     fn point(&self, date: &str, marks: &BTreeMap<&str, f64>) -> Point {
-        engine::mark_to_market(
+        self.ledger.mark(engine::mark_to_market(
             date,
             self.cash,
             self.shares
                 .iter()
                 .map(|(code, &qty)| (code.as_str(), qty, marks[code.as_str()])),
-        )
+        ))
     }
 
     fn plan(
@@ -167,7 +202,7 @@ impl Account {
                 let amount = if (after - before).abs() <= WEIGHT_EPS {
                     0.
                 } else {
-                    (after - before) * (value / 100.)
+                    (after - before) * (p.weight_base(value) / 100.)
                 };
                 let (status, reason) = if kind == PlanKind::Rebalance && a.threshold == 0. {
                     (Status::Unchanged, "仅建仓")
@@ -189,6 +224,7 @@ impl Account {
                     day: None,
                     price: None,
                     qty: 0,
+                    costs: 0.,
                     shares_before: self.shares[&m.code],
                     shares_after: self.shares[&m.code],
                 }
@@ -205,7 +241,12 @@ impl Account {
         }
     }
 
-    fn execute(&mut self, plan: &mut Plan, date: &str, opens: &BTreeMap<&str, f64>) -> Result<()> {
+    fn execute(
+        &mut self,
+        plan: &mut Plan,
+        date: &str,
+        opens: &BTreeMap<&str, execution::Opening>,
+    ) -> Result<()> {
         // Only completed sales release cash. Pending buys share today's budget
         // proportionally, including an allocation for any temporarily suspended buy.
         for sell in [true, false] {
@@ -225,16 +266,31 @@ impl Account {
                 if order.status != Status::Pending || (order.amount < 0.) != sell {
                     continue;
                 }
-                let Some(&price) = opens.get(order.code.as_str()) else {
+                let Some(open) = opens.get(order.code.as_str()) else {
                     order.reason = "停牌或缺少可成交开盘，顺延".into();
                     continue;
                 };
+                if sell && open.sell_blocked {
+                    order.reason = "开盘跌停，卖出顺延".into();
+                    continue;
+                }
+                if !sell && open.buy_limit == 0 {
+                    order.status = Status::Skipped;
+                    order.reason = "开盘涨停或上日成交量不足，未买入".into();
+                    continue;
+                }
+                let price = open.price;
                 let amount = order.amount.abs();
                 let tol = 16. * f64::EPSILON * plan.value;
                 let requested = engine::round_lot(amount + tol, price);
                 let shares = self.shares.get_mut(&order.code).unwrap();
+                order.shares_before = *shares;
                 let qty = if sell {
                     requested.min(*shares)
+                } else if open.charge {
+                    execution::affordable(&order.code, date, price, (amount * scale).min(self.cash))
+                        .min(requested)
+                        .min(open.buy_limit)
                 } else {
                     engine::round_lot((amount * scale).min(self.cash) + tol, price).min(requested)
                 };
@@ -252,7 +308,9 @@ impl Account {
                 } else if qty < requested {
                     (
                         Status::Partial,
-                        if sell {
+                        if !sell && qty == open.buy_limit {
+                            "按前一交易日成交量限制买入"
+                        } else if sell {
                             "持仓不足，仅卖出已有份额"
                         } else {
                             "现金不足，按待买金额比例分配"
@@ -261,7 +319,20 @@ impl Account {
                 } else {
                     (Status::Filled, "按开盘价整手成交")
                 };
-                let cost = price * qty as f64;
+                let gross = price * qty as f64;
+                if open.charge {
+                    order.costs = execution::costs(&order.code, date, sell, gross);
+                }
+                if sell {
+                    order.costs += self.ledger.sell(&order.code, date, qty)?;
+                } else {
+                    self.ledger.buy(&order.code, date, qty);
+                }
+                let cost = if sell {
+                    gross - order.costs
+                } else {
+                    gross + order.costs
+                };
                 if sell {
                     *shares -= qty;
                     self.cash += cost;
@@ -305,13 +376,19 @@ pub fn replay(
     index: &[Bar],
     begin: &str,
     monitor: bool,
+    distributions: Distributions,
 ) -> Result<Replay> {
     p.validate()?;
     let mut account = Account {
+        ledger: Default::default(),
         cash: p.capital,
         shares: p.members.iter().map(|m| (m.code.clone(), 0)).collect(),
     };
     let mut passive = account.clone();
+    let mut dividends: BTreeMap<_, _> = distributions
+        .keys()
+        .map(|code| (code.clone(), 0.))
+        .collect();
     let mut marks: BTreeMap<_, _> = p.members.iter().map(|m| (m.code.as_str(), 0.)).collect();
     let mut plans = Vec::new();
     let mut hold = Vec::new();
@@ -321,9 +398,24 @@ pub fn replay(
     let zero_weights = || p.members.iter().map(|m| (m.code.clone(), 0.)).collect();
     for session in index.iter().filter(|bar| bar.date.as_str() >= begin) {
         let date = session.date.as_str();
+        account.cash += account.ledger.settle(date, false);
+        passive.cash += passive.ledger.settle(date, false);
         let mut opens = BTreeMap::new();
         let mut closes = BTreeMap::new();
         for m in &p.members {
+            // Entitlements belong to yesterday's holders, including on a suspended ex-date.
+            if !plans.is_empty() {
+                if let Some(event) = distributions
+                    .get(&m.code)
+                    .and_then(|events| events.get(date))
+                {
+                    *dividends.get_mut(&m.code).unwrap() +=
+                        account.distribute(&m.code, date, event)?;
+                    passive.distribute(&m.code, date, event)?;
+                    let mark = marks.get_mut(m.code.as_str()).unwrap();
+                    *mark = (*mark - event.cash) / (1. + event.bonus);
+                }
+            }
             let Some(series) = bars.get(&m.code) else {
                 continue;
             };
@@ -332,7 +424,10 @@ pub fn replay(
             };
             let bar = &series[i];
             if bar.volume > 0. && bar.open > 0. && bar.open.is_finite() {
-                opens.insert(m.code.as_str(), bar.open);
+                opens.insert(
+                    m.code.as_str(),
+                    execution::opening(&m.code, series, i, &distributions),
+                );
                 if bar.close > 0. && bar.close.is_finite() {
                     closes.insert(m.code.as_str(), bar.close);
                 }
@@ -340,9 +435,10 @@ pub fn replay(
         }
 
         let initial = plans.is_empty() && opens.len() == p.members.len();
+
         if initial {
             plans.push(account.plan(p, PlanKind::Initial, date, p.capital, &zero_weights()));
-            marks.clone_from(&opens);
+            marks.extend(opens.iter().map(|(&code, o)| (code, o.price)));
         }
         if let Some(plan) = plans
             .last_mut()
@@ -358,18 +454,23 @@ pub fn replay(
         // for valuation only, and wait for a complete close to make a new plan.
         let complete = closes.len() == p.members.len();
         marks.extend(closes);
+        account.cash += account.ledger.settle(date, true);
+        passive.cash += passive.ledger.settle(date, true);
         let point = account.point(date, &marks);
         ensure!(point.value.is_finite() && point.value > 0., "组合估值无效");
-        let today: BTreeMap<_, _> = account
-            .shares
-            .iter()
-            .map(|(code, &qty)| {
-                (
-                    code.clone(),
-                    marks[code.as_str()] * qty as f64 * 100. / point.value,
-                )
-            })
-            .collect();
+        let weights_at = |base: f64| -> BTreeMap<_, _> {
+            account
+                .shares
+                .iter()
+                .map(|(code, &qty)| {
+                    (
+                        code.clone(),
+                        marks[code.as_str()] * qty as f64 * 100. / base,
+                    )
+                })
+                .collect()
+        };
+        let today = weights_at(p.weight_base(point.value));
         if !complete {
             missing.push(date);
         } else if plans
@@ -382,8 +483,13 @@ pub fn replay(
             plans.push(account.plan(p, PlanKind::Rebalance, date, point.value, &today));
         }
         hold.push(passive.point(date, &marks));
+        // Reports and contribution accounting always use actual portfolio weights.
+        weights.push(if p.fixed_capital {
+            weights_at(point.value)
+        } else {
+            today
+        });
         equity.push(point);
-        weights.push(today);
     }
     let mut notes = Vec::new();
     if monitor && plans.is_empty() {
@@ -406,14 +512,17 @@ pub fn replay(
         notes.push(format!("{} 个交易日成分停牌或行情不完整（首日 {first}），持仓沿用最近有效价格估值，当日不生成调仓计划", missing.len()));
     }
     Ok(Replay {
+        actions: distributions,
         kind: if monitor { "monitor" } else { "research" }.into(),
         asof: equity.last().unwrap().date.clone(),
         checked: now().to_rfc3339(),
         basis: None,
         balance: Some(BalanceResult {
+            shares: account.shares,
             plans,
             weights,
             hold,
+            dividends,
         }),
         bars,
         equity,
@@ -438,6 +547,7 @@ mod tests {
             capital,
             years: 1,
             mode: Mode::Full,
+            fixed_capital: false,
             members: vec![],
             allocations: BTreeMap::new(),
         };
@@ -490,13 +600,64 @@ mod tests {
                 }
             }
         }
-        let r = replay(p, bars, &index, &date(first), false)?;
+        let r = replay(p, bars, &index, &date(first), false, Distributions::new())?;
         check_ledger(&r, p.capital);
         Ok(r)
     }
 
     fn near(a: f64, b: f64) {
         assert!((a - b).abs() < 1e-7, "{a} != {b}");
+    }
+
+    #[test]
+    fn ex_date_credits_prior_holders_before_the_open_even_when_suspended() -> Result<()> {
+        let p = draft(20_020., &[50., 50.]);
+        let bars = run(
+            &p,
+            &[
+                [(10., 10.), (10., 10.)],
+                [(0., 10.), (10., 10.)],
+                [(6., 6.), (10., 10.)],
+            ],
+            0,
+        )?
+        .bars;
+        let index = bars[CODES[1]].clone();
+        let actions = Distributions::from([
+            (CODES[1].into(), BTreeMap::new()),
+            (
+                CODES[0].into(),
+                [0, 1]
+                    .into_iter()
+                    .map(|i| {
+                        (
+                            date(i),
+                            crate::market::Distribution {
+                                cash: 1.,
+                                bonus: 0.5,
+                                record_date: Some(date(0)),
+                                pay_date: Some(date(2)),
+                            },
+                        )
+                    })
+                    .collect(),
+            ),
+        ]);
+        let r = replay(&p, bars, &index, &date(0), false, actions)?;
+        let b = r.balance.unwrap();
+        near(b.dividends[CODES[0]], 1000.);
+        near(r.equity[0].cash, 8.);
+        near(r.equity[1].cash, 8.);
+        near(r.equity[1].receivable, 1000.);
+        near(b.hold[1].receivable, 1000.);
+        near(r.equity[2].cash, 1008.);
+        near(r.equity[2].receivable, 0.);
+        near(b.hold[2].dividends_paid, 1000.);
+        near(b.weights[2][CODES[0]], 9000. * 100. / 20008.);
+        for day in r.equity.iter().chain(&b.hold) {
+            near(day.value, p.capital - 12.);
+        }
+        Ok(())
     }
 
     // Independently reconstruct cash and holdings from the final fill ledger,
@@ -589,6 +750,45 @@ mod tests {
         assert!(p.validate().is_err());
         p.members[0].code = CODES[0].into();
         assert!(p.validate().is_err());
+    }
+
+    #[test]
+    fn fixed_capital_freezes_targets_but_not_actual_equity_or_weights() {
+        let mut p = draft(200_000., &[25., 25.]);
+        let days = [[(10., 18.), (10., 10.)], [(20., 20.), (10., 10.)]];
+        let variable = run(&p, &days, 0).unwrap().balance.unwrap();
+        let order = &variable.plans[1].orders[0];
+        near(order.before, 37.5);
+        near(order.amount, -30_000.);
+        near(variable.plans[1].orders[1].amount, 10_000.);
+        p.fixed_capital = true;
+        let r = run(&p, &days, 0).unwrap();
+        let b = r.balance.unwrap();
+        near(b.plans[1].value, 240_000.);
+        near(b.weights[0][CODES[0]], 37.5);
+        near(b.plans[1].orders[0].before, 45.);
+        near(b.plans[1].orders[0].amount, -40_000.);
+        near(b.plans[1].orders[1].amount, 0.);
+        near(r.equity[1].cash, 140_000.);
+        p.mode = Mode::Half;
+        let half = run(&p, &days, 0).unwrap().balance.unwrap();
+        near(half.plans[1].orders[0].amount, -20_000.);
+    }
+
+    #[test]
+    fn fixed_capital_changes_triggers_without_borrowing() {
+        let mut p = draft(100_000., &[50., 50.]);
+        let days = [[(10., 8.); 2], [(8., 8.); 2]];
+        assert_eq!(run(&p, &days, 0).unwrap().balance.unwrap().plans.len(), 1);
+        p.fixed_capital = true;
+        let r = run(&p, &days, 0).unwrap();
+        let b = r.balance.unwrap();
+        assert!(b.plans[1]
+            .orders
+            .iter()
+            .all(|o| o.triggered && o.qty == 0 && o.status == Status::Skipped));
+        near(r.equity[1].cash, 0.);
+        near(r.equity[1].value, 80_000.);
     }
 
     #[test]
@@ -817,7 +1017,7 @@ mod tests {
         let bars = run(&p, &days, 0).unwrap().bars;
         let series = &bars[CODES[0]];
         let calendar = [series[0].clone(), series[2].clone()];
-        let r = replay(&p, bars, &calendar, &date(0), false).unwrap();
+        let r = replay(&p, bars, &calendar, &date(0), false, Distributions::new()).unwrap();
         check_ledger(&r, p.capital);
         assert_eq!(r.asof, date(2));
         assert_eq!(r.equity.len(), 2);
@@ -839,14 +1039,30 @@ mod tests {
         let research = run(&p, &days, 0).unwrap();
         let index = &research.bars[CODES[1]];
         for start in [date(0), date(1)] {
-            let waiting = replay(&p, research.bars.clone(), &index[..1], &start, true).unwrap();
+            let waiting = replay(
+                &p,
+                research.bars.clone(),
+                &index[..1],
+                &start,
+                true,
+                Distributions::new(),
+            )
+            .unwrap();
             check_ledger(&waiting, p.capital);
             assert_eq!(waiting.kind, "monitor");
             assert_eq!(waiting.asof, date(0));
             assert_eq!(waiting.equity[0].cash, p.capital);
             assert!(waiting.balance.unwrap().plans.is_empty());
         }
-        let live = replay(&p, research.bars.clone(), index, &date(0), true).unwrap();
+        let live = replay(
+            &p,
+            research.bars.clone(),
+            index,
+            &date(0),
+            true,
+            Distributions::new(),
+        )
+        .unwrap();
         check_ledger(&live, p.capital);
         assert_eq!(
             serde_json::to_value(live.balance).unwrap(),

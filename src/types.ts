@@ -5,7 +5,6 @@ export type Draft = {
   members: Pick<Member, "code" | "name">[];
   capital: number;
   cap: number;
-  years: number;
   filters: boolean[];
   giveback: number;
 };
@@ -15,19 +14,23 @@ export const strategyLabels = {
   balance: "动态平衡",
 } as const;
 export const balanceModes = { full: "全额恢复", half: "修正一半" } as const;
+export const weightBasis = (fixed?: boolean) =>
+  fixed ? "固定初始本金" : "当前总权益复投";
 export type Allocation = { target: number; threshold: number };
 export type BalanceDraft = Pick<
   Draft,
-  "name" | "members" | "capital" | "years"
+  "name" | "members" | "capital"
 > & {
   allocations: Record<string, Allocation>;
   mode: keyof typeof balanceModes;
+  fixed_capital?: boolean;
 };
 export type ResearchDraft = Draft | BalanceDraft;
 export const strategyOf = (draft: ResearchDraft): Strategy =>
   "allocations" in draft ? "balance" : "reversal";
 
 type PortfolioFields = {
+  years: number;
   id: number;
   revision: number;
   members: Member[];
@@ -73,6 +76,10 @@ export type Bar = {
   volume: number;
 };
 export type Trade = {
+  buy_cost?: number;
+  sell_cost?: number;
+  stop_basis?: number;
+  adjustments?: {date:string;units:number;income:number}[];
   code: string;
   anchor: Bar;
   signal: Bar;
@@ -102,6 +109,9 @@ export type Point = {
   date: string;
   value: number;
   cash: number;
+  receivable?: number;
+  dividends_paid?: number;
+  dividend_tax?: number;
   held: string[];
 };
 export type Report = {
@@ -111,12 +121,14 @@ export type Report = {
     start: string;
     benchmark: Record<string, number>;
   };
-  portfolio: Draft;
+  portfolio: Draft & { years: number };
   kind: string;
   asof: string;
   checked: string;
   bars: Record<string, Bar[]>;
   equity: Point[];
+  hold?: Pick<Point, "date" | "value">[];
+  hold_error?: string;
   trades: Trade[];
   events: Entry[];
   skipped: Entry[];
@@ -143,16 +155,19 @@ export type BalanceOrder = Allocation & {
   day: string | null;
   price: number | null;
   qty: number;
+  costs?: number;
   shares_before: number;
   shares_after: number;
 };
 export type BalanceResult = {
+  shares?: Record<string, number>;
+  dividends?: Record<string, number>;
   plans: BalancePlan[];
   weights: Record<string, number>[];
   hold: Point[];
 };
 export type BalanceReportData = Omit<Report, "portfolio"> & {
-  portfolio: BalanceDraft;
+  portfolio: BalanceDraft & { years: number };
   balance: BalanceResult;
 };
 export type ResearchReport = Report | BalanceReportData;
@@ -164,11 +179,12 @@ export type ExperimentSummary = Metadata &
     | ({ strategy: "reversal" } & Pick<Draft, "cap" | "filters" | "giveback">)
     | ({ strategy: "balance"; plan_count: number; hold_value: number } & Pick<
         BalanceDraft,
-        "allocations" | "mode"
+        "allocations" | "mode" | "fixed_capital"
       >)
   ) & {
     capital: number;
     years: number;
+    year_value?: number;
     member_count: number;
     covered_count: number;
     warning_count: number;
@@ -189,13 +205,14 @@ export type Comparison = {
 };
 
 export function toDraft(source: ResearchDraft): ResearchDraft {
-  const { name, capital, years } = source;
+  const { name, capital } = source;
   const members = source.members.map(({ code, name }) => ({ code, name }));
-  const common = { name, members, capital, years };
+  const common = { name, members, capital };
   if ("allocations" in source) {
     return {
       ...common,
       mode: source.mode,
+      fixed_capital: source.fixed_capital,
       allocations: structuredClone(source.allocations),
     };
   }
@@ -211,7 +228,6 @@ export function sameDraft(a: ResearchDraft, b: ResearchDraft) {
   if (
     a.name !== b.name ||
     a.capital !== b.capital ||
-    a.years !== b.years ||
     a.members.length !== b.members.length ||
     a.members.some(
       (v, i) => v.code !== b.members[i].code || v.name !== b.members[i].name,
@@ -219,7 +235,11 @@ export function sameDraft(a: ResearchDraft, b: ResearchDraft) {
   )
     return false;
   if ("allocations" in a) {
-    if (!("allocations" in b) || a.mode !== b.mode) return false;
+    if (
+      !("allocations" in b) ||
+      a.mode !== b.mode ||
+      !!a.fixed_capital !== !!b.fixed_capital
+    ) return false;
     return a.members.every(({ code }) => {
       const x = a.allocations[code],
         y = b.allocations[code];
@@ -245,11 +265,11 @@ export type Monitor = {
   error: string | null;
   days: number;
 };
-export const money = (v: number) =>
-  v.toLocaleString("zh-CN", {
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  });
+const currency = new Intl.NumberFormat("zh-CN", {
+  minimumFractionDigits: 2,
+  maximumFractionDigits: 2,
+});
+export const money = currency.format;
 export const px = (v: number) => v.toFixed(3);
 export const reason = (v: string) =>
   ({
@@ -260,7 +280,18 @@ export const reason = (v: string) =>
 
 export const eventLabel = (kind: string) =>
   ({ 模拟买入: "开盘买入", 模拟卖出: "卖出成交" })[kind] ?? kind;
-export const pnl = (t: Trade) => ((t.sold ? t.exit : t.mark) - t.price) * t.qty;
+export function tradeValue(t: Trade, price: number, date?: string) {
+  let units = t.qty;
+  let income = 0;
+  for (const a of t.adjustments ?? []) {
+    if (date && a.date > date) break;
+    units = a.units;
+    income += a.income;
+  }
+  const sold = t.sold && (!date || date >= t.sold);
+  return price * units + income - t.price * t.qty - (t.buy_cost ?? 0) - (sold ? t.sell_cost ?? 0 : 0);
+}
+export const pnl = (t: Trade) => tradeValue(t, t.sold ? t.exit : t.mark);
 export const cname = (p: Pick<Draft, "members">, code: string) =>
   p.members.find((m) => m.code === code)?.name ?? code;
 export const color = (v: number) =>

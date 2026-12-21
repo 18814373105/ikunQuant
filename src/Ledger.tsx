@@ -482,7 +482,7 @@ function RoundSummary({
     : last.value - (equity.at(-2)?.value ?? portfolio.capital);
   const profit = last.value - portfolio.capital;
   const weight =
-    last.value > 0 ? (100 * (last.value - last.cash)) / last.value : 0;
+    last.value > 0 ? (100 * (last.value - last.cash - (last.receivable ?? 0))) / last.value : 0;
   const items = [
     { label: "模拟权益 / 元", value: money(last.value) },
     {
@@ -523,7 +523,8 @@ function RoundSummary({
           value={Math.max(0, Math.min(100, weight))}
         />
         <small className="shrink-0">
-          持仓 {money(weight)}% · 现金 {money(100 - weight)}%
+          持仓 {money(weight)}% · 现金 {money(last.value ? 100 * last.cash / last.value : 0)}%
+          {!!last.receivable && <> · 应收红利 {money(last.receivable)} 元</>}
         </small>
       </CardContent>
     </Card>
@@ -548,7 +549,7 @@ function RoundEquity({ report }: { report: RoundReport }) {
         <CardTitle>本轮权益走势</CardTitle>
         <CardDescription>
           {equity.length > 1 ? equity[0].date + " 至 " : "截至 "}
-          {last.date} · 持仓市值 {money(last.value - last.cash)} 元 · 累计盈亏{" "}
+          {last.date} · 持仓市值 {money(last.value - last.cash - (last.receivable ?? 0))} 元 · 累计盈亏{" "}
           {signed(last.value - portfolio.capital)} 元
         </CardDescription>
       </CardHeader>

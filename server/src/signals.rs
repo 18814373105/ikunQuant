@@ -106,6 +106,18 @@ impl StrategySignal {
                 .collect::<Vec<_>>()
                 .join("；")
         };
+        if matches!(
+            p.strategy,
+            crate::model::Strategy::Balance {
+                fixed_capital: true,
+                ..
+            }
+        ) {
+            signal.reason = format!(
+                "按固定初始本金 {:.2} 元计算仓位，{}",
+                p.capital, signal.reason
+            );
+        }
         if plan.status == Status::Pending && signal.fills.is_empty() {
             signal.reason.push_str("，等待下一次可成交的开盘");
         } else if !reasons.is_empty() {

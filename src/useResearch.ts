@@ -3,6 +3,7 @@ import { toast } from "sonner";
 import { invoke } from "./api";
 import { allocationsFor } from "./allocation";
 import { blank } from "./Edit";
+import { EXPERIMENT_VERSION } from "./experimentMetrics";
 import {
   sameDraft,
   toDraft,
@@ -17,20 +18,41 @@ import {
 
 function fresh(strategy: Strategy = "reversal"): ResearchDraft {
   if (strategy === "reversal") return toDraft(blank());
-  const { name, capital, years } = blank();
-  return { name, capital, years, members: [], allocations: {}, mode: "full" };
+  const { name, capital } = blank();
+  return { name, capital, members: [], allocations: {}, mode: "full" };
 }
 
 type Study = {
   draft: ResearchDraft;
   alternate?: ResearchDraft;
   experiment: Experiment | null;
+  otherPeriods?: Experiment[];
   expanded: boolean;
-  failure?: string;
+  failure?: { message: string; years: number; reuse: boolean };
   running?: boolean;
 };
 
-export function useResearch(show: () => void) {
+function showResult(study: Study, saved: Experiment): Study {
+  const previous = study.experiment;
+  const portfolio = saved.report.portfolio;
+  const otherPeriods =
+    previous?.id === saved.id
+      ? [previous, ...(study.otherPeriods ?? [])].filter(
+          (item) => item.report.portfolio.years !== portfolio.years,
+        )
+      : [];
+  return {
+    ...study,
+    draft: toDraft(portfolio),
+    experiment: saved,
+    otherPeriods,
+    expanded: false,
+    running: false,
+    failure: undefined,
+  };
+}
+
+export function useResearch(show: (page: "research" | "experiment") => void) {
   const [study, setStudy] = useState<Study>(() => ({
     draft: fresh(),
     experiment: null,
@@ -39,13 +61,14 @@ export function useResearch(show: () => void) {
   const [pending, setPending] = useState<Study>();
   const [jobs, setJobs] = useState(0);
   const [revision, setRevision] = useState(0);
+  const refreshExperiments = () => setRevision((n) => n + 1);
   const [session, setSession] = useState(0);
   const { draft, experiment, running = false } = study;
   function replace(next: Study) {
     setStudy(next);
     setSession((id) => id + 1);
     setPending(undefined);
-    show();
+    show(next.expanded ? "research" : "experiment");
   }
   function request(next: Study) {
     if (
@@ -63,8 +86,8 @@ export function useResearch(show: () => void) {
     setStudy({ ...study, draft: value, alternate, failure: undefined });
   }
   function switchStrategy() {
-    const { name, capital, members, years } = draft;
-    const common = { name, capital, members, years };
+    const { name, capital, members } = draft;
+    const common = { name, capital, members };
     const previous = study.alternate;
     if ("allocations" in draft) {
       const { cap, filters, giveback } =
@@ -76,12 +99,23 @@ export function useResearch(show: () => void) {
       configure({
         ...common,
         mode: saved?.mode ?? "full",
+        fixed_capital: saved?.fixed_capital,
         allocations: allocationsFor(members, saved?.allocations ?? {}),
       });
     }
   }
-  async function run() {
+  async function run(years = 10, reuse = true) {
     if (running) return;
+    if (reuse && experiment && sameDraft(draft, experiment.report.portfolio)) {
+      const cached = [experiment, ...(study.otherPeriods ?? [])].find(
+        ({ report, version }) =>
+          version === EXPERIMENT_VERSION && report.portfolio.years === years,
+      );
+      if (cached) {
+        setStudy(showResult(study, cached));
+        return;
+      }
+    }
     const submitted = { ...study, running: true, failure: undefined };
     setStudy(submitted);
     setJobs((n) => n + 1);
@@ -95,22 +129,19 @@ export function useResearch(show: () => void) {
           " 只标的",
     };
     try {
-      const saved = await invoke<Experiment>("run_experiment", {
+      const saved = await invoke<Experiment & { reused?: boolean }>("run_experiment", {
         draft: input,
+        years,
+        reuse,
       });
       // Only the editor that submitted this request may adopt its result.
       setStudy((current) =>
         current.draft === submitted.draft
-          ? {
-              ...current,
-              running: false,
-              draft: toDraft(saved.report.portfolio),
-              experiment: saved,
-              expanded: false,
-            }
+          ? showResult(current, saved)
           : current,
       );
-      setRevision((n) => n + 1);
+      if (saved.reused) return;
+      refreshExperiments();
       const title = "实验 #" + saved.id + " 已保存";
       const covered = Object.keys(saved.report.bars).length;
       if (covered < input.members.length)
@@ -126,10 +157,16 @@ export function useResearch(show: () => void) {
     } catch (e) {
       setStudy((current) =>
         current.draft === submitted.draft
-          ? { ...current, running: false, failure: String(e) }
+          ? {
+              ...current,
+              running: false,
+              failure: { message: String(e), years, reuse },
+            }
           : current,
       );
-      toast.error("回测未完成", { description: input.name });
+      toast.error(reuse ? "回测未完成" : "刷新失败，已保留上次结果", {
+        description: String(e).split("\n")[0].slice(0, 140),
+      });
     } finally {
       setJobs((n) => n - 1);
     }
@@ -142,21 +179,31 @@ export function useResearch(show: () => void) {
       setStudy((current) => ({ ...current, expanded })),
     session,
     revision,
+    refreshExperiments,
     configure,
     switchStrategy,
     run,
     running,
     busy: jobs > 0,
     syncExperiment(id: number, name: string | null) {
-      setStudy((current) =>
-        current.experiment?.id === id
-          ? {
-              ...current,
-              experiment:
-                name === null ? null : { ...current.experiment, name },
-            }
-          : current,
-      );
+      setStudy((current) => {
+        if (current.experiment?.id !== id) return current;
+        if (name === null) {
+          if (!current.running && sameDraft(current.draft, current.experiment.report.portfolio)) {
+            return {
+              draft: fresh(strategyOf(current.draft)),
+              experiment: null,
+              expanded: true,
+            };
+          }
+          return { ...current, experiment: null, otherPeriods: [], expanded: true };
+        }
+        return {
+          ...current,
+          experiment: { ...current.experiment, name },
+          otherPeriods: current.otherPeriods?.map((item) => ({ ...item, name })),
+        };
+      });
     },
     failure: study.failure,
     newDraft: () =>
@@ -169,7 +216,7 @@ export function useResearch(show: () => void) {
       request({ draft: toDraft(draft), experiment: null, expanded: true }),
     copy: (p: Portfolio) =>
       request({
-        draft: toDraft({ ...p, years: blank().years }),
+        draft: toDraft(p),
         experiment: null,
         expanded: true,
       }),

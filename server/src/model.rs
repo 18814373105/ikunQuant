@@ -20,6 +20,8 @@ pub enum Strategy {
     Balance {
         allocations: BTreeMap<String, Allocation>,
         mode: Mode,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        fixed_capital: bool,
     },
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -38,6 +40,7 @@ pub struct Portfolio {
 }
 impl Portfolio {
     pub fn validate(&self) -> anyhow::Result<()> {
+        anyhow::ensure!(self.years > 0, "组合年限无效");
         match ResearchDraft::from(self) {
             ResearchDraft::Reversal(p) => p.validate(),
             ResearchDraft::Balance(p) => p.validate(),
@@ -57,6 +60,7 @@ pub struct ExperimentDraft {
     pub members: Vec<DraftMember>,
     pub capital: f64,
     pub cap: f64,
+    #[serde(default)]
     pub years: u32,
     pub filters: [bool; 2],
     pub giveback: u32,
@@ -85,13 +89,18 @@ impl From<&Portfolio> for ResearchDraft {
                 filters: *filters,
                 giveback: *giveback,
             }),
-            Strategy::Balance { allocations, mode } => Self::Balance(BalanceDraft {
+            Strategy::Balance {
+                allocations,
+                mode,
+                fixed_capital,
+            } => Self::Balance(BalanceDraft {
                 name: p.name.clone(),
                 members,
                 capital: p.capital,
                 years: p.years,
                 allocations: allocations.clone(),
                 mode: *mode,
+                fixed_capital: *fixed_capital,
             }),
         }
     }
@@ -108,7 +117,7 @@ impl ExperimentDraft {
             "资金须为正数"
         );
         ensure!(
-            [1, 3, 5, 10].contains(&self.years) && [0, 2, 3, 5].contains(&self.giveback),
+            [0, 1, 3, 5, 10].contains(&self.years) && [0, 2, 3, 5].contains(&self.giveback),
             "参数无效"
         );
         ensure!(!self.members.is_empty(), "请添加成分");
@@ -171,6 +180,14 @@ pub struct Bar {
 pub type History = BTreeMap<String, Vec<Bar>>;
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Trade {
+    #[serde(default)]
+    pub buy_cost: f64,
+    #[serde(default)]
+    pub sell_cost: f64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub adjustments: Vec<Entitlement>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stop_basis: Option<f64>,
     pub code: String,
     pub anchor: Bar,
     pub signal: Bar,
@@ -189,6 +206,29 @@ pub struct Trade {
     pub mark: f64,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Entitlement {
+    pub date: String,
+    pub units: u64,
+    pub income: f64,
+}
+
+impl Trade {
+    pub fn units(&self) -> u64 {
+        self.adjustments.last().map_or(self.qty, |e| e.units)
+    }
+    pub fn pnl(&self) -> f64 {
+        let price = if self.sold.is_some() {
+            self.exit
+        } else {
+            self.mark
+        };
+        price * self.units() as f64 + self.adjustments.iter().map(|e| e.income).sum::<f64>()
+            - self.price * self.qty as f64
+            - self.buy_cost
+            - self.sell_cost
+    }
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Event {
     pub code: String,
     pub day: String,
@@ -202,6 +242,12 @@ pub struct Point {
     pub date: String,
     pub value: f64,
     pub cash: f64,
+    #[serde(default)]
+    pub receivable: f64,
+    #[serde(default)]
+    pub dividends_paid: f64,
+    #[serde(default)]
+    pub dividend_tax: f64,
     pub held: Vec<String>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -210,7 +256,7 @@ pub struct Report<T> {
     #[serde(flatten)]
     pub replay: Replay,
 }
-pub const EXPERIMENT_VERSION: u32 = 2;
+pub const EXPERIMENT_VERSION: u32 = 7;
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ResearchBasis {
     pub version: u32,
@@ -220,6 +266,8 @@ pub struct ResearchBasis {
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Replay {
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub actions: crate::execution::Actions,
     pub kind: String,
     pub asof: String,
     pub checked: String,

@@ -20,7 +20,7 @@ test("业务视图通过项目内的 shadcn/ui 组件使用交互控件", () => 
   ]);
   const root = new URL("../src/", import.meta.url);
   for (const name of readdirSync(root, { recursive: true })) {
-    if (!name.endsWith(".tsx") || name.startsWith("components/ui/")) continue;
+    if (!name.endsWith(".tsx") || /^components[\\/]ui[\\/]/.test(name)) continue;
     const file = ts.createSourceFile(
       name,
       readFileSync(new URL(name, root), "utf8"),

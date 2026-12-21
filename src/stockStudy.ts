@@ -7,7 +7,7 @@ export type StockPool = {
   name: string;
   members: Stock[];
 };
-export type StudyRules = Omit<Draft, "name" | "members">;
+export type StudyRules = Omit<Draft, "name" | "members"> & { years: number };
 export type StockBatch = StudyRules & {
   id: number;
   pool_id: number;
@@ -18,6 +18,7 @@ export type StockBatch = StudyRules & {
   failed: number;
   start: string | null;
   asof: string | null;
+  g6_delayed?: boolean;
 };
 export type StockSummary = {
   total: number;
@@ -30,6 +31,7 @@ export type StockSummary = {
   hold_return: number;
   trend: number[];
   warning_count: number;
+  insufficient_lot?: boolean;
 };
 export type StockRow = Stock & {
   summary: StockSummary | null;

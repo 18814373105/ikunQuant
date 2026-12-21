@@ -77,7 +77,7 @@ export function FilterScope({
   return (
     <Select value={String(scope)} onValueChange={(s) => select(+s)}>
       <SelectTrigger
-        className="max-w-[min(25vw,240px)]"
+        className="min-w-0 max-w-[min(25vw,240px)] *:data-[slot=select-value]:block *:data-[slot=select-value]:truncate"
         aria-label="看板组合范围"
         size="sm"
       >

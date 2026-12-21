@@ -80,6 +80,21 @@ fn finished(s: &Server, id: &Value) -> Result<Value> {
     }
 }
 
+#[test]
+fn direct_research_needs_no_group_or_portfolio() -> Result<()> {
+    let path = std::env::temp_dir().join(format!("direct-{}.db", std::process::id()));
+    let s = Server::new(path, String::new())?;
+    let before = request(&s, "portfolios", json!({}))?;
+    let item = json!({"name":"独立研究","code":"000333"});
+    let pool = json!({"id":0,"revision":0,"name":"全部标的","members":[item]});
+    let added = request(&s, "save_stock_pool", json!({"pool":pool,"direct":true}))?;
+    assert_eq!(added["id"], 0);
+    assert_eq!(request(&s, "stock_pools", json!({}))?, json!([added]));
+    assert!(request(&s, "save_stock_pool", json!({"pool":pool,"direct":true})).is_err());
+    assert_eq!(request(&s, "portfolios", json!({}))?, before);
+    Ok(())
+}
+
 fn cached_quotes(c: &rusqlite::Connection) -> Result<Vec<Bar>> {
     let end = service::close_cutoff(now());
     let bars = [
@@ -108,6 +123,8 @@ fn cached_quotes(c: &rusqlite::Connection) -> Result<Vec<Bar>> {
             source: "fixture".into(),
             from: "2000-01-01".into(),
             through: end.to_string(),
+            actions: Default::default(),
+            latest_ex_date: None,
             invalid_days: vec![],
             bars: bars.clone(),
         };

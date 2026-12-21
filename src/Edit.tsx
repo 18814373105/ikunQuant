@@ -21,6 +21,7 @@ import { allocationsFor, allocationTotals } from "./allocation";
 import {
   AmountField,
   MemberFields,
+  useListedCodes,
   StrategyFields,
   validAmount,
 } from "./StrategyFields";
@@ -69,6 +70,7 @@ export function Edit({
   const [confirming, setConfirming] = useState(false);
   const busy = pending !== null;
   const monitored = !!p.started;
+  const listed = useListedCodes(monitored || strategyOnly ? [] : universe);
   const fromExperiment = sourceCapital !== undefined;
   const balance = "allocations" in p;
   const requiredMembers = balance ? 2 : 1;
@@ -87,7 +89,7 @@ export function Edit({
   function switchStrategy(value: string) {
     if (!value || value === strategyOf(p)) return;
     if ("allocations" in p) {
-      const { allocations, mode, ...common } = p;
+      const { allocations, mode, fixed_capital, ...common } = p;
       update({ ...blank(), ...common });
     } else {
       const { cap, filters, giveback, ...common } = p;
@@ -213,7 +215,7 @@ export function Edit({
               </Field>
               {!strategyOnly && (
                 <MemberFields
-                  universe={universe}
+                  universe={universe.filter((m) => listed.has(m.code))}
                   members={p.members}
                   change={(selection) => {
                     const members = selection.map(
@@ -251,8 +253,8 @@ export function Edit({
                   <BalanceFields
                     draft={p}
                     disabled={busy}
-                    configure={({ mode, allocations }) =>
-                      update({ ...p, mode, allocations })
+                    configure={({ mode, allocations, fixed_capital }) =>
+                      update({ ...p, mode, allocations, fixed_capital })
                     }
                   />
                   {p.members.length < 2 && (

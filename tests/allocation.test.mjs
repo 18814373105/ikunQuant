@@ -5,6 +5,7 @@ import {
   allocationLabel,
   allocationTotals,
   distribute,
+  reviewPlan,
   limits,
   validPercent,
   validThreshold,
@@ -100,6 +101,7 @@ test("触发边界用百分点，超出可行区间的边界不截断成假信�
   assert.equal(limits({ target: 3, threshold: 5 }), "≥ 8%");
   assert.equal(limits({ target: 96, threshold: 5 }), "≤ 91%");
   assert.equal(limits({ target: 50, threshold: 60 }), "无法触发");
+  assert.equal(limits({ target: 50, threshold: 60 }, true), "≥ 110%");
 });
 test("恢复实验参数与快照隔离，策略切换及单只阈值变更可识别", () => {
   const draft = {
@@ -111,8 +113,14 @@ test("恢复实验参数与快照隔离，策略切换及单只阈值变更可�
     mode: "full",
   };
   const copy = toDraft(draft);
+  assert.ok(!("years" in copy));
+  assert.ok(sameDraft(copy, { ...draft, years: 10 }));
   assert.ok(sameDraft(copy, draft));
   assert.ok(!sameDraft(copy, { ...draft, mode: "half" }));
+  assert.ok(sameDraft(copy, { ...draft, fixed_capital: false }));
+  const fixed = toDraft({ ...draft, fixed_capital: true });
+  assert.equal(fixed.fixed_capital, true);
+  assert.ok(!sameDraft(copy, fixed));
   const { allocations: _, mode, ...common } = draft;
   const reversal = {
     ...common,
@@ -121,7 +129,52 @@ test("恢复实验参数与快照隔离，策略切换及单只阈值变更可�
     giveback: 3,
   };
   assert.ok(!sameDraft(draft, reversal) && !sameDraft(reversal, draft));
+  assert.ok(!("years" in toDraft(reversal)));
+  assert.ok(sameDraft(reversal, { ...reversal, years: 0 }));
   copy.allocations["515000"].threshold = 3;
   assert.ok(!sameDraft(copy, draft));
   assert.equal(draft.allocations["515000"].threshold, 5);
+});
+
+test("调仓按实际成交汇总，所有标的统一用最后成交日收盘仓位", () => {
+  const report = {
+    equity: ["01", "02", "03"].map((date) => ({ date })),
+    balance: { weights: [{ a: 35, b: 15 }, { a: 20, b: 16 }, { a: 21, b: 29 }] },
+  };
+  const plan = {
+    kind: "rebalance",
+    orders: [
+      { code: "b", day: "03", qty: 100, price: 11, amount: 2000, costs: 1, triggered: false },
+      { code: "a", day: "02", qty: 200, price: 10, amount: -3000, costs: 2, triggered: true },
+      { code: "c", day: "02", qty: 0, price: 12, amount: 500, triggered: false },
+    ],
+    date: "01",
+  };
+  const result = reviewPlan(report, plan);
+  assert.equal(result.lastFill, "03");
+  assert.equal(result.bought, 1100);
+  assert.equal(result.sold, 2000);
+  assert.equal(result.costs, 3);
+  assert.equal(result.buys, 1);
+  assert.equal(result.sells, 1);
+  assert.deepEqual(result.rows.map((r) => [r.order.code, r.before, r.after, r.gross]), [
+    ["a", 35, 21, 2000],
+    ["b", 15, 29, 1100],
+    ["c", undefined, undefined, null],
+  ]);
+});
+
+test("建仓从空仓开始，未成交的计划不拿计划仓位代替实际仓位", () => {
+  const report = { equity: [{ date: "01" }], balance: { weights: [{ a: 28 }] } };
+  const order = { code: "a", amount: 3000, qty: 100, day: "01", price: 28, after: 30 };
+  const plan = { kind: "initial", date: "01", orders: [order] };
+  const first = reviewPlan(report, plan).rows[0];
+  assert.equal(first.before, 0);
+  assert.equal(first.after, 28);
+  const pending = reviewPlan(report, {
+    ...plan, kind: "rebalance", orders: [{ ...order, qty: 0, day: null, price: null }],
+  });
+  assert.equal(pending.bought, 0);
+  assert.equal(pending.rows[0].before, 28);
+  assert.equal(pending.rows[0].after, undefined);
 });

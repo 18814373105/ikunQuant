@@ -2853,6 +2853,8 @@ dependencies = [
  "tauri-build",
  "tauri-plugin-notification",
  "tempfile",
+ "webview2-com",
+ "windows-core",
 ]
 
 [[package]]

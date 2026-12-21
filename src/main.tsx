@@ -68,10 +68,9 @@ import { useSpotQuotes } from "./spotQuotes";
 const Ledger = lazy(() => import("./Ledger"));
 const ExperimentComparison = lazy(() => import("./ExperimentComparison"));
 
-type Page = Workspace | "compare" | "ledger";
+type Page = Workspace | "compare" | "experiment" | "ledger";
 const wide = window.matchMedia("(min-width: 1090px)");
-function App() {
-  const workspace = useRef<HTMLElement>(null);
+function WorkspaceLayout({ children }: { children: React.ReactNode }) {
   const [expanded, setExpanded] = useState(wide.matches);
   useEffect(() => {
     const resize = () => setExpanded(wide.matches);
@@ -79,7 +78,25 @@ function App() {
     return () => wide.removeEventListener("change", resize);
   }, []);
 
-  const [searching, showSearch] = useState(false);
+  return (
+    <SidebarProvider
+      open={expanded}
+      onOpenChange={setExpanded}
+      style={
+        {
+          "--sidebar-width": "12.5rem",
+          "--sidebar-width-icon": "3.5rem",
+        } as React.CSSProperties
+      }
+      className="h-dvh min-h-0"
+    >
+      {children}
+    </SidebarProvider>
+  );
+}
+
+function App() {
+  const workspace = useRef<HTMLDivElement>(null);
   const [monitorId, selectMonitor] = useState(0);
   const [connectionOpen, setConnectionOpen] = useState(false);
   const [signalKey, setSignalKey] = useState<string>();
@@ -107,9 +124,27 @@ function App() {
     [stopTarget, setStopTarget] = useState<Portfolio>(),
     [stopError, setStopError] = useState(""),
     [strategyOnly, setStrategyOnly] = useState(false);
-  const study = useResearch(() => route("research"));
+  const study = useResearch(route);
+  const viewingReport = page === "research" || page === "experiment";
   const [selected, setSelected] = useState<ExperimentRef[]>([]);
   const recordScroll = useRef(0);
+  useEffect(() => {
+    if (!viewingReport) return;
+    const viewport = workspace.current!;
+    let timer: number;
+    function pauseChartHover() {
+      if (!viewport.classList.contains("scrolling"))
+        viewport.classList.add("scrolling");
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => viewport.classList.remove("scrolling"), 100);
+    }
+    viewport.addEventListener("scroll", pauseChartHover, { passive: true });
+    return () => {
+      viewport.removeEventListener("scroll", pauseChartHover);
+      window.clearTimeout(timer);
+      viewport.classList.remove("scrolling");
+    };
+  }, [viewingReport]);
   useLayoutEffect(() => {
     if (page === "experiments")
       workspace.current?.scrollTo(0, recordScroll.current);
@@ -390,43 +425,37 @@ function App() {
     );
   }
   const active: Workspace =
-    page === "compare" ? "experiments" : page === "ledger" ? "library" : page;
+    page === "compare" || page === "experiment"
+      ? "experiments"
+      : page === "ledger" ? "library" : page;
   function navigate(k: Workspace) {
     if (page !== k) route(k);
+    else if (k === "experiments") {
+      study.refreshExperiments();
+      toast.info("正在刷新实验记录", { id: "refresh-experiments", duration: 1000 });
+    }
   }
   const universe = all.flatMap((p) => p.members);
   return (
-    <SidebarProvider
-      open={expanded}
-      onOpenChange={setExpanded}
-      style={
-        {
-          "--sidebar-width": "12.5rem",
-          "--sidebar-width-icon": "3.5rem",
-        } as React.CSSProperties
-      }
-      className="h-dvh min-h-0"
-    >
+    <WorkspaceLayout>
       <WorkspaceSidebar
         active={active}
         portfolios={all}
         monitors={mon}
         selected={page === "home" ? selectedMonitor : undefined}
-        source={page === "research" ? study.experiment?.report : undefined}
+        source={viewingReport ? study.experiment?.report : undefined}
         loaded={loaded}
         connected={!syncError}
         busy={!!busy}
         running={study.busy}
         connect={() => setConnectionOpen(true)}
-        search={() => showSearch(true)}
         choose={openLedger}
         navigate={navigate}
       />
       {connectionOpen && <Connection close={() => setConnectionOpen(false)} />}
       <SidebarInset
-        ref={workspace}
         data-view={page}
-        className="min-w-0 overflow-auto bg-background"
+        className="min-w-0 overflow-hidden bg-background"
       >
         <WorkspaceHeader
           page={page}
@@ -434,8 +463,6 @@ function App() {
           portfolios={all}
           monitors={mon}
           signal={openSignal}
-          searching={searching}
-          show={showSearch}
           experiment={(id) => chooseExperiment(id, "open")}
           actions={
             page === "home" && (
@@ -486,7 +513,10 @@ function App() {
             setInspect({ id, code });
           }}
         />
-        <div className="body-area flex min-w-0 flex-1 flex-col gap-4 p-5 xl:p-6">
+        <div
+          ref={workspace}
+          className="body-area flex min-h-0 min-w-0 flex-1 flex-col gap-4 overflow-auto p-5 xl:p-6"
+        >
           {syncError && (
             <RequestError title="无法同步工作区" error={syncError} retry={sync}>
               <Button
@@ -586,19 +616,23 @@ function App() {
               transfer={study.fromStocks}
             />
           </Activity>
-          {page === "research" && (
+          {viewingReport && (
             <>
               {study.failure && (
                 <RequestError
-                  title="回测失败"
-                  error={study.failure}
-                  retry={study.run}
+                  title={study.failure.reuse ? "回测失败" : "刷新失败，仍显示上次结果"}
+                  error={study.failure.message}
+                  retry={() => study.run(study.failure?.years, study.failure?.reuse)}
                 />
               )}
               <Research
                 key={study.session}
+                record={page === "experiment"}
                 expanded={study.expanded}
-                edit={study.edit}
+                edit={(expanded) => {
+                  if (page === "experiment") route("research");
+                  study.edit(expanded);
+                }}
                 draft={study.draft}
                 configure={study.configure}
                 switchStrategy={study.switchStrategy}
@@ -799,7 +833,7 @@ function App() {
           }}
         />
       )}
-    </SidebarProvider>
+    </WorkspaceLayout>
   );
 }
 createRoot(document.getElementById("root")!).render(<App />);

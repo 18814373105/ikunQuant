@@ -42,7 +42,7 @@ import {
   PopoverHeader,
   PopoverTitle,
 } from "@/components/ui/popover";
-import { FieldGroup, FieldSet, FieldLegend } from "@/components/ui/field";
+import { FieldSet, FieldLegend } from "@/components/ui/field";
 import { SelectionPopover } from "./SelectionPopover";
 import {
   Favorite,
@@ -50,7 +50,7 @@ import {
   maxExperiments,
   type ChooseExperiment,
 } from "./ExperimentActions";
-import { drawdownPercent, versionLabel } from "./experimentMetrics";
+import { drawdownPercent, EXPERIMENT_VERSION, versionLabel } from "./experimentMetrics";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -93,7 +93,7 @@ import { signed } from "./Sheets";
 
 function ExperimentDetails({ item }: { item: ExperimentSummary }) {
   const partial = item.covered_count < item.member_count;
-  const warning = partial || item.version === 1 || item.warning_count > 0;
+  const warning = partial || item.version < EXPERIMENT_VERSION || item.warning_count > 0;
   return (
     <Popover>
       <PopoverTrigger asChild>
@@ -161,14 +161,15 @@ function ExperimentDetails({ item }: { item: ExperimentSummary }) {
   );
 }
 
-type Results = { total: number; items: ExperimentSummary[] };
-const columns: ColumnDef<ExperimentSummary>[] = [
+type ExperimentRow = ExperimentSummary & { yearError?: string };
+type Results = { total: number; items: ExperimentRow[] };
+const columns: ColumnDef<ExperimentRow>[] = [
   { accessorKey: "id" },
   { id: "return", accessorFn: (item) => item.value / item.capital },
   { accessorKey: "drawdown" },
 ];
-const empty: ExperimentSummary[] = [];
-const defaults = { query: "", favorite: false, years: "all", strategy: "all" };
+const empty: ExperimentRow[] = [];
+const defaults = { query: "", favorite: false, strategy: "all" };
 type Selection = {
   selected: ExperimentRef[];
   change: (items: ExperimentRef[]) => void;
@@ -232,7 +233,7 @@ export function Experiments({
   const [reload, setReload] = useState(0);
   const refresh = () => setReload((n) => n + 1);
   const { pageIndex, pageSize } = pagination;
-  const { query, favorite, years, strategy } = filters;
+  const { query, favorite, strategy } = filters;
   function filter(patch: Partial<typeof defaults>) {
     setFilters({ ...filters, ...patch });
     setPagination({ ...pagination, pageIndex: 0 });
@@ -248,15 +249,37 @@ export function Experiments({
           query,
           favorite,
           strategy: strategy === "all" ? undefined : strategy,
-          years: years === "all" ? undefined : Number(years),
           sort: sorting[0].id,
           descending: sorting[0].desc,
         })
-          .then((data) => {
+          .then(async (data) => {
             if (!current) return;
             const last = Math.max(0, Math.ceil(data.total / pageSize) - 1);
-            if (pageIndex > last) setPagination({ pageIndex: last, pageSize });
-            else setPage(data);
+            if (pageIndex > last) {
+              setPagination({ pageIndex: last, pageSize });
+              return;
+            }
+            setPage(data);
+            if (recent) return;
+            // Fill only the visible page, one backtest at a time.
+            for (const item of data.items) {
+              if (!current) return;
+              if (item.years === 1 || item.year_value != null) continue;
+              let result: ExperimentRow;
+              try {
+                const year_value = await invoke<number>("experiment_year_value", {
+                  id: item.id,
+                });
+                result = { ...item, year_value };
+              } catch (error) {
+                result = { ...item, yearError: String(error) };
+              }
+              if (!current) return;
+              setPage((page) => page && {
+                ...page,
+                items: page.items.map((row) => row === item ? result : row),
+              });
+            }
           })
           .catch((e) => {
             if (current) setError(String(e));
@@ -269,10 +292,10 @@ export function Experiments({
       window.clearTimeout(timer);
     };
   }, [
+    !!recent,
     pageIndex,
     pageSize,
     query,
-    years,
     strategy,
     favorite,
     sorting,
@@ -343,13 +366,11 @@ export function Experiments({
       </TableHead>
     );
   }
-  const conditions = [
+  const strategyFilter =
     strategy === "balance" || strategy === "reversal"
       ? strategyLabels[strategy]
-      : "",
-    years === "all" ? "" : years + " 年",
-  ].filter(Boolean);
-  const filtered = !!query.trim() || favorite || conditions.length > 0;
+      : "";
+  const filtered = !!query.trim() || favorite || !!strategyFilter;
   return (
     <>
       <Card className="min-w-0 gap-4">
@@ -382,83 +403,54 @@ export function Experiments({
                 全部实验{!filtered && page ? " · " + page.total : ""}
               </ToggleGroupItem>
               <ToggleGroupItem value="star">
-                <Star />
+                <Star data-icon="inline-start" />
                 已收藏
               </ToggleGroupItem>
             </ToggleGroup>
             <Popover>
               <PopoverTrigger asChild>
                 <Button
-                  variant={conditions.length ? "secondary" : "outline"}
+                  variant={strategyFilter ? "secondary" : "outline"}
                   size="sm"
                 >
                   <SlidersHorizontal data-icon="inline-start" />
-                  {conditions.join(" · ") || "筛选"}
+                  {strategyFilter || "筛选"}
                 </Button>
               </PopoverTrigger>
               <PopoverContent
                 align="start"
                 className="flex w-80 flex-col gap-3"
               >
-                <FieldGroup className="gap-4">
-                  <FieldSet className="gap-2">
-                    <FieldLegend variant="label">投资策略</FieldLegend>
-                    <ToggleGroup
-                      type="single"
-                      size="sm"
-                      className="w-full"
-                      variant="outline"
-                      aria-label="投资策略"
-                      value={strategy}
-                      onValueChange={(strategy) => {
-                        if (strategy) filter({ strategy });
-                      }}
-                    >
-                      <ToggleGroupItem className="flex-1" value="all">
-                        全部
-                      </ToggleGroupItem>
-                      <ToggleGroupItem className="flex-1" value="balance">
-                        动态平衡
-                      </ToggleGroupItem>
-                      <ToggleGroupItem className="flex-1" value="reversal">
-                        日线反转
-                      </ToggleGroupItem>
-                    </ToggleGroup>
-                  </FieldSet>
-                  <FieldSet className="gap-2">
-                    <FieldLegend variant="label">回测周期</FieldLegend>
-                    <ToggleGroup
-                      type="single"
-                      size="sm"
-                      className="w-full"
-                      variant="outline"
-                      aria-label="回测周期"
-                      value={years}
-                      onValueChange={(years) => {
-                        if (years) filter({ years });
-                      }}
-                    >
-                      <ToggleGroupItem className="flex-1" value="all">
-                        全部
-                      </ToggleGroupItem>
-                      {[1, 3, 5, 10].map((y) => (
-                        <ToggleGroupItem
-                          className="flex-1 px-2"
-                          key={y}
-                          value={String(y)}
-                        >
-                          {y} 年
-                        </ToggleGroupItem>
-                      ))}
-                    </ToggleGroup>
-                  </FieldSet>
-                </FieldGroup>
+                <FieldSet className="gap-2">
+                  <FieldLegend variant="label">投资策略</FieldLegend>
+                  <ToggleGroup
+                    type="single"
+                    size="sm"
+                    className="w-full"
+                    variant="outline"
+                    aria-label="投资策略"
+                    value={strategy}
+                    onValueChange={(strategy) => {
+                      if (strategy) filter({ strategy });
+                    }}
+                  >
+                    <ToggleGroupItem className="flex-1" value="all">
+                      全部
+                    </ToggleGroupItem>
+                    <ToggleGroupItem className="flex-1" value="balance">
+                      动态平衡
+                    </ToggleGroupItem>
+                    <ToggleGroupItem className="flex-1" value="reversal">
+                      日线反转
+                    </ToggleGroupItem>
+                  </ToggleGroup>
+                </FieldSet>
                 <Button
                   className="self-end"
                   variant="ghost"
                   size="sm"
-                  disabled={!conditions.length}
-                  onClick={() => filter({ strategy: "all", years: "all" })}
+                  disabled={!strategyFilter}
+                  onClick={() => filter({ strategy: "all" })}
                 >
                   重置筛选
                 </Button>
@@ -531,7 +523,7 @@ export function Experiments({
           ) : (
             <Table
               aria-label="实验记录"
-              className="tabular-nums @max-[860px]/main:[&_td]:px-1 @max-[860px]/main:[&_th]:px-1"
+              className="tabular-nums @max-[1020px]/main:[&_td]:px-1 @max-[1020px]/main:[&_th]:px-1"
             >
               <TableHeader>
                 <TableRow>
@@ -544,7 +536,7 @@ export function Experiments({
                     </>
                   )}
                   <TableHead>实验名称</TableHead>
-                  <TableHead className="text-right">周期</TableHead>
+                  <TableHead>策略</TableHead>
                   {recent ? (
                     <>
                       <TableHead className="text-right">累计收益率</TableHead>
@@ -553,6 +545,12 @@ export function Experiments({
                   ) : (
                     <>
                       {sortable("return", "累计收益率")}
+                      <TableHead
+                        className="text-right"
+                        title="与结果页「近 1 年」一致，以初始资金独立回测"
+                      >
+                        近1年收益率
+                      </TableHead>
                       {sortable("drawdown", "最大回撤")}
                     </>
                   )}
@@ -571,6 +569,8 @@ export function Experiments({
                 {table.getRowModel().rows.map((row) => {
                   const item = row.original;
                   const pct = (item.value / item.capital - 1) * 100;
+                  const yearValue = item.years === 1 ? item.value : item.year_value;
+                  const yearPct = yearValue == null ? null : (yearValue / item.capital - 1) * 100;
                   return (
                     <TableRow
                       key={row.id}
@@ -601,7 +601,7 @@ export function Experiments({
                           <Button
                             variant="ghost"
                             size="sm"
-                            className="min-w-0 max-w-36 justify-start px-1 @min-[940px]/main:max-w-56"
+                            className="min-w-0 max-w-28 justify-start px-1 @min-[920px]/main:max-w-36 @min-[1100px]/main:max-w-56"
                             disabled={busy}
                             onClick={() => choose(item.id, "open")}
                           >
@@ -612,14 +612,25 @@ export function Experiments({
                           <ExperimentDetails item={item} />
                         </div>
                       </TableCell>
-                      <TableCell className="text-right">
-                        {item.years} 年
-                      </TableCell>
+                      <TableCell>{strategyLabels[item.strategy]}</TableCell>
                       <TableCell
                         className={"text-right font-medium " + color(pct)}
                       >
                         {signed(pct)}%
                       </TableCell>
+                      {!recent && (
+                        <TableCell className="text-right font-medium">
+                          {yearPct !== null ? (
+                            <span className={color(yearPct)}>{signed(yearPct)}%</span>
+                          ) : item.yearError ? (
+                            <Button variant="ghost" size="xs" title={item.yearError} onClick={refresh}>
+                              重试
+                            </Button>
+                          ) : (
+                            <span className="text-xs text-muted-foreground">计算中…</span>
+                          )}
+                        </TableCell>
+                      )}
                       <TableCell className="text-right">
                         {drawdownPercent(item.drawdown)}
                       </TableCell>
@@ -772,7 +783,7 @@ export function InactivePortfolios({
                   </div>
                   <small className="shrink-0">
                     {balance
-                      ? "目标现金 " + allocationTotals(p.allocations).cash + "%"
+                      ? (p.fixed_capital ? "初始现金 " : "目标现金 ") + allocationTotals(p.allocations).cash + "%"
                       : "单只上限 " + p.cap.toLocaleString("zh-CN")}
                   </small>
                 </div>

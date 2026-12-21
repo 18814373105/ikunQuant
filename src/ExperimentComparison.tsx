@@ -63,12 +63,14 @@ import {
   filterNames,
   strategyLabels,
   balanceModes,
+  weightBasis,
 } from "./types";
 import { allocationLabel, allocationTotals } from "./allocation";
 import { signed } from "./Sheets";
 import { type ChooseExperiment } from "./ExperimentActions";
 import {
   comparisonCurve,
+  dateTicks,
   drawdownPercent,
   metrics,
   versionDescription,
@@ -242,6 +244,7 @@ function Curves({ items }: Reports) {
               <CartesianGrid vertical={false} />
               <XAxis
                 dataKey="date"
+                ticks={dateTicks(data)}
                 tickLine={false}
                 tick={{ fill: "var(--muted-foreground)" }}
                 axisLine={false}
@@ -303,9 +306,9 @@ function Curves({ items }: Reports) {
           <div className="flex flex-col gap-2">
             {mixed && (
               <div className="flex flex-wrap items-center gap-2">
-                <Badge variant="warning">期初持仓不同</Badge>
+                <Badge variant="warning">策略口径不同</Badge>
                 <small>
-                  动态平衡从现金建仓，日线反转按买入成本带入期初持仓。
+                  动态平衡按目标权重建仓，日线反转等待信号。旧版日线反转可能带入期初持仓。
                 </small>
               </div>
             )}
@@ -436,7 +439,6 @@ function Results({ items, choose, busy }: Reports & Actions) {
     );
   const params: [string, string[]][] = [
     ["策略", summaries.map((s) => strategyLabels[s.strategy])],
-    ["回测周期", summaries.map((s) => "近 " + s.years + " 年")],
     ["初始资金 / 元", summaries.map((s) => money(s.capital))],
     [
       "参与 / 配置标的",
@@ -447,13 +449,19 @@ function Results({ items, choose, busy }: Reports & Actions) {
   if (balance)
     params.push(
       [
+        "仓位计算基准",
+        summaries.map((s) =>
+          s.strategy === "balance" ? weightBasis(s.fixed_capital) : na,
+        ),
+      ],
+      [
         "再平衡方式",
         summaries.map((s) =>
           s.strategy === "balance" ? balanceModes[s.mode] : na,
         ),
       ],
       [
-        "目标现金",
+        "初始现金比例",
         summaries.map((s) =>
           s.strategy === "balance"
             ? allocationTotals(s.allocations).cash + "%"

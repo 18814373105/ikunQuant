@@ -1,4 +1,5 @@
-import { useId, useState } from "react";
+import { useEffect, useId, useState } from "react";
+import { toast } from "sonner";
 import { Check, Plus } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -198,7 +199,31 @@ export function GivebackField({
   );
 }
 
+export function useListedCodes(stocks: Draft["members"]) {
+  const key = [...new Set(stocks.map((m) => m.code))].sort().join(",");
+  const [listed, setListed] = useState(new Set<string>());
+  useEffect(() => {
+    if (!key) return;
+    let active = true;
+    invoke<string[]>("listed_codes", { codes: key.split(",") })
+      .then((codes) => {
+        if (active) setListed(new Set(codes));
+      })
+      .catch(() => {
+        if (active) {
+          setListed(new Set());
+          toast.error("暂时无法核实本地标的的上市状态，请稍后重试");
+        }
+      });
+    return () => {
+      active = false;
+    };
+  }, [key]);
+  return listed;
+}
+
 export function MemberFields({
+  label = "成分标的",
   members,
   universe,
   change,
@@ -210,6 +235,7 @@ export function MemberFields({
   members: Draft["members"];
   universe: Draft["members"];
   change: (members: Draft["members"]) => void;
+  label?: string;
   monitored?: boolean;
   invalid?: boolean;
   pending: "resolve" | "save" | null;
@@ -219,22 +245,45 @@ export function MemberFields({
   const [query, setQuery] = useState("");
   const [selectedOnly, setSelectedOnly] = useState(false);
   const [error, setError] = useState("");
+  const [search, setSearch] = useState<{
+    keyword: string;
+    rows: Draft["members"];
+    failed?: boolean;
+  }>();
   const busy = pending !== null;
-  const candidates =
-    monitored || selectedOnly
-      ? [...members]
-      : [
-          ...new Map(
-            [...universe, ...members].map((m) => [m.code, m]),
-          ).values(),
-        ];
-  const selected = new Set(members.map((m) => m.code));
   const keyword = query.trim();
-  const canResolve =
-    !monitored &&
-    !selectedOnly &&
-    /^\d{6}$/.test(keyword) &&
-    !candidates.some((m) => m.code.includes(keyword));
+  const localOnly = monitored || selectedOnly;
+  const fullCode = /^\d{6}$/.test(keyword);
+  const lookup = localOnly || fullCode ? "" : keyword;
+
+  useEffect(() => {
+    if (!lookup) return;
+    let active = true;
+    const timer = window.setTimeout(async () => {
+      try {
+        const rows = await invoke<Draft["members"]>("search_stocks", {
+          keyword: lookup,
+        });
+        if (active) setSearch({ keyword: lookup, rows });
+      } catch {
+        if (active) setSearch({ keyword: lookup, rows: [], failed: true });
+      }
+    }, 250);
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+    };
+  }, [lookup]);
+
+  const result = search?.keyword === lookup ? search : undefined;
+  const local = localOnly ? [...members] : [...universe, ...members];
+  local.sort((a, b) => a.code.localeCompare(b.code));
+  // Keep the provider's ranking while retaining the names of saved selections.
+  const candidates = new Map(
+    [...(result?.rows ?? []), ...local].map((m) => [m.code, m]),
+  );
+  const selected = new Set(members.map((m) => m.code));
+  const canResolve = !localOnly && fullCode && !candidates.has(keyword);
 
   async function resolve() {
     if (!canResolve || busy) return;
@@ -253,7 +302,7 @@ export function MemberFields({
   return (
     <FieldSet>
       <FieldLegend variant="label" className="flex w-full items-center gap-2">
-        成分标的
+        {label}
         <Badge variant="secondary" aria-live="polite">
           已选 {members.length} 只
         </Badge>
@@ -283,15 +332,18 @@ export function MemberFields({
               setQuery(value);
               setError("");
             }}
+            maxLength={40}
             placeholder="按名称或六位代码搜索"
           />
           <CommandList className="h-[28vh] [@media(max-height:640px)]:h-32">
             <CommandEmpty>
               {selectedOnly && !members.length
                 ? "暂无已选标的"
-                : monitored || selectedOnly
-                  ? "无匹配标的"
-                  : "无本地匹配，可用六位代码联网查询"}
+                : lookup && !result
+                  ? "正在联网搜索…"
+                  : result?.failed
+                    ? "联网搜索暂不可用，请稍后重试或输入六位代码"
+                    : "无匹配标的"}
             </CommandEmpty>
             <CommandGroup>
               {canResolve && (
@@ -301,31 +353,29 @@ export function MemberFields({
                   <CommandShortcut>{keyword}</CommandShortcut>
                 </CommandItem>
               )}
-              {candidates
-                .sort((a, b) => a.code.localeCompare(b.code))
-                .map(({ code, name }) => {
-                  const checked = selected.has(code);
-                  return (
-                    <CommandItem
-                      key={code}
-                      value={code}
-                      keywords={[code, name]}
-                      disabled={busy || monitored}
-                      aria-checked={checked}
-                      onSelect={() =>
-                        change(
-                          checked
-                            ? members.filter((m) => m.code !== code)
-                            : [...members, { code, name }],
-                        )
-                      }
-                    >
-                      <Check className={checked ? undefined : "invisible"} />
-                      {name}
-                      <CommandShortcut>{code}</CommandShortcut>
-                    </CommandItem>
-                  );
-                })}
+              {Array.from(candidates.values(), ({ code, name }) => {
+                const checked = selected.has(code);
+                return (
+                  <CommandItem
+                    key={code}
+                    value={code}
+                    keywords={[code, name]}
+                    disabled={busy || monitored}
+                    aria-checked={checked}
+                    onSelect={() =>
+                      change(
+                        checked
+                          ? members.filter((m) => m.code !== code)
+                          : [...members, { code, name }],
+                      )
+                    }
+                  >
+                    <Check className={checked ? undefined : "invisible"} />
+                    {name}
+                    <CommandShortcut>{code}</CommandShortcut>
+                  </CommandItem>
+                );
+              })}
             </CommandGroup>
           </CommandList>
         </Command>

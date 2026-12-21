@@ -417,7 +417,8 @@ export function Distribution({
         : current
           ? allocation(rows)
           : [
-              { name: "持仓市值", amount: total - last.cash },
+              { name: "持仓市值", amount: total - last.cash - last.receivable },
+              ...(last.receivable ? [{ name: "应收红利", amount: last.receivable }] : []),
               { name: "现金", amount: last.cash },
             ];
   const parts = groups.map(({ name, amount }, i) => ({
@@ -429,7 +430,7 @@ export function Distribution({
   const label = split === "资产" ? "总仓位" : "组合数量";
   const value =
     split === "资产"
-      ? num(total && last ? 100 * (1 - last.cash / total) : 0) + "%"
+      ? num(total && last ? 100 * (1 - (last.cash + last.receivable) / total) : 0) + "%"
       : rows.length + " 个";
   return (
     <Card className="asset-card min-w-0">

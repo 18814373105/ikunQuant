@@ -32,7 +32,7 @@ export function tradeEvidence(
       price: t.price,
       color: candleColors.up,
       caption: "开盘 " + px(t.price),
-      detail: `${t.bought} 按开盘价 ${px(t.price)} 买入 ${t.qty.toLocaleString()} 股 / 份，成交额 ¥${money(t.price * t.qty)}，买前现金 ¥${money(t.available)}。`,
+      detail: `${t.bought} 按开盘价 ${px(t.price)} 买入 ${t.qty.toLocaleString()} 股 / 份，成交额 ¥${money(t.price * t.qty)}，买前现金 ¥${money(t.available)}。` + (t.buy_cost ? `交易成本 ¥${money(t.buy_cost)}。` : ""),
     },
   ];
   const levels = [
@@ -48,13 +48,13 @@ export function tradeEvidence(
       t.reason === "ANCHOR"
         ? t.exit_anchor.low
         : t.reason === "HARD_STOP"
-          ? t.price * 0.95
+          ? (t.stop_basis ?? t.price) * 0.95
           : t.highest_close * (1 - giveback / 100);
     const rule =
       t.reason === "ANCHOR"
         ? t.exit_anchor.date + " 卖出锚点最低价"
         : t.reason === "HARD_STOP"
-          ? "买入价 × 95%"
+          ? t.stop_basis ? "除权后成本 × 95%" : "买入价 × 95%"
           : "持有期最高收盘价 × " + (100 - giveback) + "%";
     const why = reason(t.reason);
     const nextAnchor = t.exit_day_entry_anchor_high == null
@@ -80,7 +80,7 @@ export function tradeEvidence(
     steps.push({
       id: "sell", title: "卖出成交", date: t.sold, price: t.exit,
       color: candleColors.down, caption: "成交 " + px(t.exit),
-      detail: `${t.sold} 卖出 ${t.qty.toLocaleString()} 股 / 份，成交价 ${px(t.exit)}。`,
+      detail: `${t.sold} 卖出 ${(t.adjustments?.at(-1)?.units ?? t.qty).toLocaleString()} 股 / 份，成交价 ${px(t.exit)}。` + (t.sell_cost ? `交易成本 ¥${money(t.sell_cost)}。` : ""),
     });
   }
   return { steps, levels };

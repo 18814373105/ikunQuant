@@ -92,7 +92,13 @@ pub fn init(path: &Path) -> Result<()> {
     }
     if version < 7 {
         crate::studies::migrate_v7(&tx)?;
-        tx.pragma_update(None, "user_version", 7)?;
+    }
+    if version < 8 {
+        experiments::migrate_v8(&tx)?;
+    }
+    if version < 9 {
+        experiments::migrate_v9(&tx)?;
+        tx.pragma_update(None, "user_version", 9)?;
     }
     tx.commit()?;
     Ok(())
@@ -188,9 +194,22 @@ pub fn delete_portfolio(c: &mut Connection, id: i64, revision: i64) -> Result<()
     tx.commit()?;
     Ok(())
 }
+// Legacy plain-symbol entries may contain additive forward adjustments.
+fn quote_key(s: &str) -> String {
+    if s.starts_with("raw:") || crate::market::is_index(s) {
+        s.to_owned()
+    } else {
+        format!("ratio:{s}")
+    }
+}
+
 pub fn cache(c: &Connection, s: &str) -> Result<Option<QuoteSet>> {
     let body: Option<String> = c
-        .query_row("SELECT body FROM quotes WHERE symbol=?", [s], |r| r.get(0))
+        .query_row(
+            "SELECT body FROM quotes WHERE symbol=?",
+            [quote_key(s)],
+            |r| r.get(0),
+        )
         .optional()?;
     Ok(body.map(|v| serde_json::from_str(&v)).transpose()?)
 }
@@ -200,7 +219,7 @@ pub fn cache_put(c: &Connection, q: &QuoteSet, previous: Option<&QuoteSet>) -> R
     if cache(&tx, &q.symbol)?.as_ref() == previous {
         tx.execute(
             "INSERT OR REPLACE INTO quotes VALUES(?,?)",
-            params![q.symbol, serde_json::to_string(q)?],
+            params![quote_key(&q.symbol), serde_json::to_string(q)?],
         )?;
     }
     tx.commit()?;
@@ -417,7 +436,7 @@ mod persistence_tests {
         let c = db(&path)?;
         assert_eq!(
             c.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))?,
-            7
+            9
         );
         assert_eq!(serde_json::to_value(list(&c)?)?, original);
         assert_eq!(
@@ -519,6 +538,8 @@ mod persistence_tests {
             symbol: "sh000001".into(),
             name: String::new(),
             source: "fixture".into(),
+            actions: Default::default(),
+            latest_ex_date: None,
             invalid_days: vec![],
             from: days[0].into(),
             through: days[5].into(),
@@ -594,6 +615,7 @@ mod persistence_tests {
             &dates[0],
             Some(&p.members),
             &Default::default(),
+            Default::default(),
         )
         .unwrap();
         assert_eq!(r.trades.len(), 1);
@@ -644,6 +666,7 @@ mod persistence_tests {
             &dates[0],
             None,
             &dates.iter().map(|d| (d.clone(), false)).collect(),
+            Default::default(),
         )
         .unwrap();
         assert!(report.trades.is_empty());

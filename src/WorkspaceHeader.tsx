@@ -1,8 +1,9 @@
-import { useState, useEffect } from "react";
+import { useDeferredValue, useState, useEffect } from "react";
 import {
   ArrowDown,
   ArrowUp,
   CornerDownLeft,
+  Search,
   Radio,
   Telescope,
   BriefcaseBusiness,
@@ -35,7 +36,7 @@ import {
   CommandSeparator,
 } from "@/components/ui/command";
 import { Separator } from "@/components/ui/separator";
-import { SidebarTrigger, useSidebar } from "@/components/ui/sidebar";
+import { useSidebar } from "@/components/ui/sidebar";
 import {
   Tooltip,
   TooltipContent,
@@ -43,10 +44,12 @@ import {
 } from "@/components/ui/tooltip";
 import { Toaster } from "@/components/ui/sonner";
 import { Kbd, KbdGroup } from "@/components/ui/kbd";
-import type { Workspace } from "./WorkspaceSidebar";
+import { SidebarToggle, shortcut, type Workspace } from "./WorkspaceSidebar";
 import { SignalItems } from "./Topline";
 import { recentSignals } from "./monitorSignals";
 import { invoke } from "./api";
+import { Titlebar, customTitlebar } from "@/components/ui/titlebar";
+import { cn } from "cn";
 import {
   Popover,
   PopoverTrigger,
@@ -61,13 +64,13 @@ import type {
   Portfolio,
 } from "./types";
 
-const shortcut = navigator.platform.includes("Mac") ? "⌘" : "Ctrl";
 const titles = {
   home: "工作看板",
   library: "我的组合",
   stocks: "标的研究",
   research: "策略回测",
   experiments: "实验记录",
+  experiment: "实验详情",
   compare: "实验对比",
   signals: "策略信号",
   ledger: "组合详情",
@@ -79,8 +82,6 @@ export function WorkspaceHeader({
   monitors,
   signal,
   actions,
-  searching,
-  show,
   experiment,
   loaded,
   navigate,
@@ -88,8 +89,6 @@ export function WorkspaceHeader({
 }: {
   page: keyof typeof titles;
   portfolios: Portfolio[];
-  searching: boolean;
-  show: (open: boolean) => void;
   actions: React.ReactNode;
   monitors: Monitor[];
   signal: (s: StrategySignal) => void;
@@ -98,7 +97,9 @@ export function WorkspaceHeader({
   navigate: (view: Workspace) => void;
   inspect: (id: number, code?: string) => void;
 }) {
-  const { open } = useSidebar();
+  const { isMobile } = useSidebar();
+  const [searching, show] = useState(false);
+  const showPortfolios = useDeferredValue(searching);
   const [notifications, notify] = useState(false);
   const recent = recentSignals(monitors);
   const [query, setQuery] = useState("");
@@ -167,19 +168,16 @@ export function WorkspaceHeader({
           bottom: page === "experiments" || page === "stocks" ? 88 : 24,
         }}
       />
-      <header className="sticky top-0 z-20 flex h-14 shrink-0 items-center gap-3 border-b bg-card px-4 xl:px-6">
-        <Tooltip>
-          <TooltipTrigger asChild>
-            <SidebarTrigger aria-label={open ? "收起侧栏" : "展开侧栏"} />
-          </TooltipTrigger>
-          <TooltipContent>
-            切换侧栏 <Kbd>{shortcut} B</Kbd>
-          </TooltipContent>
-        </Tooltip>
-        <Separator
-          orientation="vertical"
-          className="data-[orientation=vertical]:h-4"
-        />
+      <Titlebar>
+        {isMobile && (
+          <>
+            <SidebarToggle label="展开侧栏" />
+            <Separator
+              orientation="vertical"
+              className="data-[orientation=vertical]:h-4"
+            />
+          </>
+        )}
         <Breadcrumb>
           <BreadcrumbList>
             {page === "ledger" && (
@@ -198,7 +196,7 @@ export function WorkspaceHeader({
                 <BreadcrumbSeparator />
               </>
             )}
-            {page === "compare" && (
+            {(page === "compare" || page === "experiment") && (
               <>
                 <BreadcrumbItem>
                   <BreadcrumbLink asChild>
@@ -216,7 +214,10 @@ export function WorkspaceHeader({
             )}
             <BreadcrumbItem>
               <h1>
-                <BreadcrumbPage className="text-base font-semibold whitespace-nowrap">
+                <BreadcrumbPage
+                  data-tauri-drag-region={customTitlebar || undefined}
+                  className="text-base font-semibold whitespace-nowrap"
+                >
                   {titles[page]}
                 </BreadcrumbPage>
               </h1>
@@ -224,13 +225,30 @@ export function WorkspaceHeader({
           </BreadcrumbList>
         </Breadcrumb>
         {actions}
+        <Button
+          variant="ghost"
+          size="icon-sm"
+          aria-label="搜索工作区"
+          title={`搜索工作区 (${shortcut} K)`}
+          onClick={() => show(true)}
+          className={cn(
+            "text-muted-foreground lg:w-48 lg:justify-start lg:border lg:bg-muted lg:px-2.5 lg:font-normal lg:hover:bg-accent xl:w-56",
+            page !== "home" && "ml-auto",
+          )}
+        >
+          <Search />
+          <span className="hidden lg:inline">搜索工作区</span>
+          <Kbd className="ml-auto hidden border bg-card lg:inline-flex">
+            {shortcut} K
+          </Kbd>
+        </Button>
         <Popover open={notifications} onOpenChange={notify}>
           <PopoverTrigger asChild>
             <Button
               variant="ghost"
               size="icon-sm"
               aria-label="最近信号"
-              className={page === "home" ? "relative" : "relative ml-auto"}
+              className="relative"
             >
               <Bell />
               {recent.some((s) => !s.read) && (
@@ -341,7 +359,7 @@ export function WorkspaceHeader({
                 </CommandGroup>
               </>
             )}
-            {!!portfolios.length && searching && (
+            {!!portfolios.length && showPortfolios && (
               <>
                 <CommandSeparator />
                 <CommandGroup heading="组合">
@@ -412,7 +430,7 @@ export function WorkspaceHeader({
             </span>
           </div>
         </CommandDialog>
-      </header>
+      </Titlebar>
     </>
   );
 }

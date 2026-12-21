@@ -44,6 +44,7 @@ import {
 import { inRange, performance } from "./performance";
 import { fixed, type Closes } from "./performance";
 import { money as num, color as tint } from "./types";
+import { dateTicks } from "./experimentMetrics";
 import { signed as sign } from "./Sheets";
 import { invoke } from "./api";
 import { Empty, EmptyTitle, EmptyHeader } from "@/components/ui/empty";
@@ -184,13 +185,7 @@ function Plot({ data, mode }: { data: Data; mode: Mode }) {
       : Math.abs(v) >= 10000
         ? fixed(v / 10000) + "万"
         : String(Math.round(v));
-  const ticks =
-    points.length <= 7
-      ? points.map((p) => p.date)
-      : Array.from(
-          { length: 7 },
-          (_, i) => points[Math.round(((points.length - 1) * i) / 6)].date,
-        );
+  const ticks = dateTicks(points, 7);
   const config = {
     [mode]: { label: pct ? "组合" : modes[mode], color: "var(--primary)" },
     [key]: { label: "沪深300", color: "var(--benchmark)" },

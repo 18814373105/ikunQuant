@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { EXPERIMENT_VERSION } from "./experimentMetrics";
 import { ArrowRight, ChevronRight, History, Info } from "lucide-react";
 import {
   Popover,
@@ -163,7 +164,7 @@ export function StockDetails({
             </Badge>
           </SheetTitle>
           <SheetDescription className={ready ? undefined : "sr-only"}>
-            {ready ? ruleLabel(batch) : "前复权日线"}
+            {ready ? ruleLabel(batch) : "等比前复权日线"}
           </SheetDescription>
         </SheetHeader>
         <ScrollArea className="min-h-0 flex-1 px-6 [&_[data-slot=scroll-area-viewport]>div]:!block">
@@ -247,11 +248,18 @@ function Result({
             <PopoverHeader>
               <PopoverTitle>买入并持有</PopoverTitle>
               <PopoverDescription>
-                首个可交易日按开盘价整手买入，余款留作现金。使用全部初始资金，不设单只上限。
+                首个可买开盘按整手买入，余款留作现金，不设单只资金上限。
+                {report.basis.version >= 6
+                  ? `按${report.basis.version >= 7 ? "等比" : ""}前复权价格计算，计入交易成本和成交量限制。`
+                  : report.basis.version >= 3 && "计入交易成本、分红送转和成交量限制。"}
               </PopoverDescription>
             </PopoverHeader>
           </PopoverContent>
         </Popover>
+        {summary.insufficient_lot && (
+          <Badge variant="warning">买入时可用现金或单只上限不足一手（含费用）</Badge>
+        )}
+        {report.basis.version < EXPERIMENT_VERSION && <Badge variant="warning">旧版快照 · 重新回测可更新</Badge>}
         <Badge variant="outline">成交 {summary.fill_count} 次</Badge>
         <Badge variant="outline">已平仓 {summary.closed} 笔</Badge>
         <Badge variant="outline">

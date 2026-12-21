@@ -243,6 +243,9 @@ export function StockTable({
                   {batch && (
                     <div className="flex items-center gap-2">
                       <small>{code}</small>
+                      {summary?.insufficient_lot && (
+                        <Badge variant="warning" title="买入时可用现金或单只上限不足以支付一手及交易成本">不足一手</Badge>
+                      )}
                       {!!summary?.warning_count && (
                         <Tooltip>
                           <TooltipTrigger asChild>

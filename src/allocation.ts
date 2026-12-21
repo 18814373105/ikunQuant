@@ -1,4 +1,4 @@
-import type { Allocation, BalanceDraft } from "./types";
+import type { Allocation, BalanceDraft, BalancePlan, BalanceReportData } from "./types";
 
 type Targets = BalanceDraft["allocations"];
 
@@ -69,14 +69,47 @@ export function allocationTotals(allocations: Targets) {
   };
 }
 
-export function limits({ target, threshold }: Allocation) {
+export function limits({ target, threshold }: Allocation, fixed = false) {
   if (!validPercent(target) || !validThreshold(threshold)) return "—";
   if (threshold === 0) return "仅建仓";
   const low = Math.round((target - threshold) * 100) / 100;
   const high = Math.round((target + threshold) * 100) / 100;
   return (
-    [low >= 0 ? "≤ " + low + "%" : "", high <= 100 ? "≥ " + high + "%" : ""]
+    [low >= 0 ? "≤ " + low + "%" : "", fixed || high <= 100 ? "≥ " + high + "%" : ""]
       .filter(Boolean)
       .join(" 或 ") || "无法触发"
   );
+}
+
+// Use the same closing snapshot for every member, including orders filled on different days.
+export function reviewPlan(report: BalanceReportData, plan: BalancePlan) {
+  const { equity, balance } = report;
+  const initial = plan.kind === "initial";
+  let bought = 0, sold = 0, buys = 0, sells = 0, costs = 0;
+  let lastFill = "";
+  for (const o of plan.orders) {
+    if (o.qty && o.day && o.day > lastFill) lastFill = o.day;
+  }
+  const before = balance.weights[equity.findIndex((p) => p.date === plan.date)];
+  const after = balance.weights[equity.findIndex((p) => p.date === lastFill)];
+  const rows = plan.orders.map((o) => {
+    const gross = o.qty && o.day && o.price != null ? o.qty * o.price : null;
+    if (gross !== null) {
+      if (o.amount > 0) {
+        bought += gross;
+        buys++;
+      } else {
+        sold += gross;
+        sells++;
+      }
+      costs += o.costs ?? 0;
+    }
+    return { order: o, before: initial ? 0 : before?.[o.code], after: after?.[o.code], gross };
+  });
+  rows.sort((a, b) =>
+    Number(b.order.triggered) - Number(a.order.triggered) ||
+    Number(a.gross === null) - Number(b.gross === null) ||
+    Math.sign(a.order.amount) - Math.sign(b.order.amount)
+  );
+  return { bought, sold, buys, sells, costs, lastFill, rows };
 }

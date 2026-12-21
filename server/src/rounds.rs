@@ -151,7 +151,10 @@ pub fn list(c: &Connection, id: i64) -> Result<Vec<Round>> {
 #[cfg(test)]
 pub fn undo_v6_fixture(c: &Connection) -> Result<()> {
     c.execute_batch(
-        "DROP TABLE stock_results; DROP TABLE stock_items; DROP TABLE stock_batches; DROP TABLE stock_pools;
+        "DROP TABLE experiment_periods; DROP INDEX experiment_config;
+         ALTER TABLE experiment_index DROP COLUMN config;
+         ALTER TABLE experiments DROP COLUMN merged_into;
+         DROP TABLE stock_results; DROP TABLE stock_items; DROP TABLE stock_batches; DROP TABLE stock_pools;
         DROP TABLE strategy_signals; DROP TABLE monitor_rounds;
         DROP INDEX mail_signal_key; ALTER TABLE mail_outbox DROP COLUMN signal_key;",
     )?;
@@ -218,7 +221,7 @@ mod tests {
         let c = store::db(&path)?;
         assert_eq!(
             c.query_row("PRAGMA user_version", [], |r| r.get::<_, u32>(0))?,
-            7
+            9
         );
         let old_rounds = list(&c, 2)?;
         assert_eq!(old_rounds.len(), 2);

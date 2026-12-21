@@ -78,12 +78,12 @@ export function PanelHead({
   children?: ReactNode;
 }) {
   return (
-    <CardHeader className="panelHead items-center">
+    <CardHeader className="panelHead flex flex-wrap items-center justify-between">
       <CardTitle role="heading" aria-level={2} className="min-w-0 truncate">
         {title}
       </CardTitle>
       {children && (
-        <CardAction className="flex shrink-0 items-center gap-2 self-center">
+        <CardAction className="flex min-w-0 flex-wrap items-center gap-2 self-center">
           {children}
         </CardAction>
       )}

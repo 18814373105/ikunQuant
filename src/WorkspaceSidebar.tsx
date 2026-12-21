@@ -1,6 +1,4 @@
 import {
-  ChartSpline,
-  Search,
   Radio,
   Telescope,
   BriefcaseBusiness,
@@ -11,6 +9,7 @@ import {
   Server,
   ChevronsUpDown,
 } from "lucide-react";
+import { memo } from "react";
 import { AreaChart, Area, XAxis, YAxis } from "recharts";
 import {
   ChartContainer,
@@ -28,6 +27,7 @@ import {
   SidebarMenuButton,
   SidebarMenuItem,
   SidebarSeparator,
+  SidebarTrigger,
   SidebarGroupContent,
   SidebarMenuBadge,
   useSidebar,
@@ -40,13 +40,34 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 import { Kbd } from "@/components/ui/kbd";
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from "@/components/ui/tooltip";
 import { Spinner } from "@/components/ui/spinner";
+import { customTitlebar } from "@/components/ui/titlebar";
 import {
   money,
   type Portfolio,
   type Monitor,
   type ResearchReport,
 } from "./types";
+
+export const shortcut = navigator.platform.includes("Mac") ? "⌘" : "Ctrl";
+
+export function SidebarToggle({ label }: { label: string }) {
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <SidebarTrigger aria-label={label} />
+      </TooltipTrigger>
+      <TooltipContent>
+        {label} <Kbd>{shortcut} B</Kbd>
+      </TooltipContent>
+    </Tooltip>
+  );
+}
 
 const groups = [
   {
@@ -71,7 +92,7 @@ const groups = [
 ] as const;
 export type Workspace = (typeof groups)[number]["items"][number]["id"];
 
-function Exposure({ source }: { source: Monitor | ResearchReport }) {
+const Exposure = memo(function Exposure({ source }: { source: Monitor | ResearchReport }) {
   const data = source.equity.slice(-100).map(({ date, value, cash }) => ({
     date,
     weight: value > 0 ? (1 - cash / value) * 100 : 0,
@@ -119,7 +140,7 @@ function Exposure({ source }: { source: Monitor | ResearchReport }) {
       </CardContent>
     </Card>
   );
-}
+});
 
 export function WorkspaceSidebar({
   active,
@@ -127,7 +148,6 @@ export function WorkspaceSidebar({
   portfolios,
   selected,
   source,
-  search,
   choose,
   navigate,
   connected,
@@ -141,7 +161,6 @@ export function WorkspaceSidebar({
   portfolios: Portfolio[];
   selected?: Monitor;
   source?: ResearchReport;
-  search: () => void;
   choose: (id: number) => void;
   navigate: (workspace: Workspace) => void;
   connected: boolean;
@@ -150,7 +169,7 @@ export function WorkspaceSidebar({
   connect: () => void;
   running: boolean;
 }) {
-  const { open } = useSidebar();
+  const { open, isMobile } = useSidebar();
   const connection = connected
     ? loaded
       ? "共享服务已连接"
@@ -159,38 +178,11 @@ export function WorkspaceSidebar({
   const chart = source ?? selected;
   return (
     <Sidebar collapsible="icon">
-      <SidebarHeader className="gap-2 px-3 pt-1.5">
-        <SidebarMenu>
-          <SidebarMenuItem>
-            <SidebarMenuButton
-              size="lg"
-              onClick={() => navigate("home")}
-              tooltip="爱坤量化"
-              aria-label="爱坤量化首页"
-            >
-              <span className="brand-symbol flex size-8 shrink-0 items-center justify-center rounded-lg bg-sidebar-primary text-sidebar-primary-foreground">
-                <ChartSpline />
-              </span>
-              <span className="text-base font-semibold">爱坤量化</span>
-            </SidebarMenuButton>
-          </SidebarMenuItem>
-        </SidebarMenu>
-        <SidebarMenu>
-          <SidebarMenuItem>
-            <SidebarMenuButton
-              className="quick-find"
-              tooltip="搜索工作区"
-              aria-label="搜索工作区"
-              onClick={search}
-            >
-              <Search />
-              <span>搜索工作区</span>
-              <Kbd className="ml-auto">
-                {navigator.platform.includes("Mac") ? "⌘" : "Ctrl"} K
-              </Kbd>
-            </SidebarMenuButton>
-          </SidebarMenuItem>
-        </SidebarMenu>
+      <SidebarHeader
+        data-tauri-drag-region={customTitlebar ? "deep" : undefined}
+        className="h-14 flex-row items-center justify-end px-3 group-data-[collapsible=icon]:justify-center"
+      >
+        <SidebarToggle label={open || isMobile ? "收起侧栏" : "展开侧栏"} />
       </SidebarHeader>
       <SidebarContent className="gap-1">
         {groups.map(({ title, items }) => (
