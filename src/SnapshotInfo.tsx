@@ -1,4 +1,4 @@
-import { History } from "lucide-react";
+import { Info } from "lucide-react";
 import { allocationLabel } from "./allocation";
 import { Button } from "@/components/ui/button";
 import {
@@ -22,22 +22,18 @@ import {
   money,
   sameDraft,
   type ResearchDraft,
-  balanceModes,
-  weightBasis,
   strategyLabels,
   strategyOf,
   type Experiment,
 } from "./types";
 import { versionDescription, versionLabel } from "./experimentMetrics";
 
-function parameters(draft: ResearchDraft): Record<string, string> {
+function parameters(draft: ResearchDraft, archivedRules?: string): Record<string, string> {
   if ("allocations" in draft) {
-    const result: Record<string, string> = {
-      仓位计算基准: weightBasis(draft.fixed_capital),
-      再平衡方式: balanceModes[draft.mode],
-    };
+    const result: Record<string, string> = {};
+    if (archivedRules) result["历史规则"] = archivedRules;
     for (const { code, name } of draft.members) {
-      result[name + " · " + code] = allocationLabel(draft.allocations[code]);
+      result[name + " · " + code] = allocationLabel(draft.allocations[code], archivedRules);
     }
     return result;
   }
@@ -71,7 +67,7 @@ export function SnapshotInfo({
     replaced && p.members.length
       ? p.members.map((m) => m.name).join("、")
       : p.members.length + " 只";
-  const original = parameters(saved);
+  const original = parameters(saved, "balance" in report ? report.balance.archived_rules : undefined);
   const editing = parameters(current);
   const rows = [
     [
@@ -88,35 +84,42 @@ export function SnapshotInfo({
     ),
   ];
   const changed = !sameDraft(current, saved);
-  const label = changed ? "对比配置" : "实验快照";
   return (
     <Popover>
       <PopoverTrigger asChild>
         <Button
           variant="ghost"
-          size="sm"
+          size="icon-xs"
+          title="实验快照"
           aria-label={changed ? "对比配置，查看实验快照" : "查看实验快照"}
         >
-          <History data-icon="inline-start" />
-          <span className="hidden @min-[620px]/main:inline">{label}</span>
+          <Info />
         </Button>
       </PopoverTrigger>
       <PopoverContent
         collisionPadding={12}
-        align="end"
+        align="start"
         className="flex max-h-[var(--radix-popover-content-available-height)] w-[min(28rem,calc(100vw-2rem))] flex-col gap-3 overflow-y-auto"
       >
         <PopoverHeader>
           <PopoverTitle>实验快照 · {versionLabel(version)}</PopoverTitle>
           <PopoverDescription>
             {"allocations" in saved
-              ? "首个共同可交易日开盘建仓。"
+              ? version >= 9
+                ? "首个共同可交易日开盘建仓。股票用同花顺、ETF 用通达信未复权日线。除息日计应收，发放日收盘转入现金，折算时调整份额。"
+                : "首个共同可交易日开盘建仓。"
               : versionDescription(version)}
           </PopoverDescription>
+          <PopoverDescription>计算于 {report.checked.slice(0, 16).replace("T", " ")}</PopoverDescription>
           {report.basis && (
             <PopoverDescription>
               预热起点 {report.basis.warmup_start} · 计划起点{" "}
               {report.basis.start}
+            </PopoverDescription>
+          )}
+          {version >= 9 && last && (
+            <PopoverDescription>
+              累计派息（税前）{money(last.dividends_paid ?? 0)} 元 · 应收 {money(last.receivable ?? 0)} 元 · 红利税 {money(last.dividend_tax ?? 0)} 元
             </PopoverDescription>
           )}
           {first && last && (

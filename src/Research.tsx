@@ -14,10 +14,17 @@ import {
   EmptyMedia,
   EmptyTitle,
 } from "@/components/ui/empty";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Button } from "@/components/ui/button";
 import {
+  Ellipsis,
   ChartNoAxesCombined,
   Info,
   History,
@@ -27,7 +34,7 @@ import {
 } from "lucide-react";
 import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { MonthlyTrades, SkippedTrades } from "./ResearchTrades";
-import { EXPERIMENT_VERSION, versionLabel, versionDescription } from "./experimentMetrics";
+import { EXPERIMENT_VERSION, versionDescription } from "./experimentMetrics";
 import { Card, CardContent } from "@/components/ui/card";
 
 import { cn } from "cn";
@@ -50,8 +57,6 @@ import {
   type Experiment,
   type ResearchDraft,
   type Report,
-  strategyLabels,
-  strategyOf,
   type Member,
 } from "./types";
 import { compareTrades, type TradeSort } from "./tradeSort";
@@ -108,28 +113,30 @@ export function Research({
   );
   return (
     <div className="@container/lab flex min-w-0 flex-col gap-4">
-      <div className="flex flex-wrap justify-end items-center gap-2">
-        {experiment && (
-          <Button
-            size="sm"
-            className="mr-auto"
-            variant="outline"
-            onClick={() => edit(!expanded)}
-            disabled={running}
-          >
-            <SlidersHorizontal data-icon="inline-start" />
-            {record ? "恢复草稿" : expanded ? "查看上次结果" : "调整参数"}
+      {expanded && (
+        <div className="flex flex-wrap justify-end items-center gap-2">
+          {experiment && (
+            <Button
+              size="sm"
+              className="mr-auto"
+              variant="outline"
+              onClick={() => edit(false)}
+              disabled={running}
+            >
+              <SlidersHorizontal data-icon="inline-start" />
+              查看上次结果
+            </Button>
+          )}
+          <Button variant="outline" size="sm" onClick={history}>
+            <History data-icon="inline-start" />
+            {record ? "返回实验记录" : "载入实验"}
           </Button>
-        )}
-        <Button variant="outline" size="sm" onClick={history}>
-          <History data-icon="inline-start" />
-          {record ? "返回实验记录" : "载入实验"}
-        </Button>
-        <Button variant="outline" size="sm" onClick={newDraft}>
-          <Plus data-icon="inline-start" />
-          新建
-        </Button>
-      </div>
+          <Button variant="outline" size="sm" onClick={newDraft}>
+            <Plus data-icon="inline-start" />
+            新建
+          </Button>
+        </div>
+      )}
       <div
         className={cn(
           "grid min-w-0 grid-cols-1 items-start gap-4",
@@ -150,6 +157,10 @@ export function Research({
           <Results
             key={experiment.id + "/" + experiment.report.portfolio.years + "/" + experiment.report.checked}
             experiment={experiment}
+            edit={() => edit(true)}
+            record={record}
+            history={history}
+            newDraft={newDraft}
             compareAction={compareAction}
             run={run}
             draft={draft}
@@ -235,6 +246,10 @@ export function Research({
 }
 
 function Results({
+  edit,
+  record,
+  history,
+  newDraft,
   experiment,
   run,
   compareAction,
@@ -243,6 +258,10 @@ function Results({
   create,
   running,
 }: {
+  edit: () => void;
+  record: boolean;
+  history: () => void;
+  newDraft: () => void;
   experiment: Experiment;
   run: (years: number, reuse?: boolean) => void;
   compareAction: ReactNode;
@@ -253,8 +272,27 @@ function Results({
 }) {
   const { report: r } = experiment;
   const saved = r.portfolio;
+  const archivedRules = "balance" in r ? r.balance.archived_rules : undefined;
   const outdated = !sameDraft(draft, saved);
   const missing = saved.members.filter((m) => !r.bars[m.code]?.length);
+  const range = (
+    <div className="flex flex-wrap items-center gap-2">
+      <span className="mr-1 text-xs tabular-nums text-muted-foreground">
+        {r.equity[0]?.date} 至 {r.asof}
+      </span>
+      <YearOptions years={saved.years} change={run} disabled={outdated || running} />
+      <Button
+        variant="ghost"
+        size="icon-sm"
+        disabled={outdated || running}
+        aria-label={archivedRules ? "按现行规则回测" : "刷新回测"}
+        title={archivedRules ? "按现行规则回测，保留原报告" : "重新计算当前区间"}
+        onClick={() => run(saved.years || 10, !!archivedRules)}
+      >
+        {running ? <Spinner /> : <RefreshCw />}
+      </Button>
+    </div>
+  );
   const result = useRef<HTMLDivElement>(null);
   useEffect(() => {
     // In a narrow window the configuration sits above the new result.
@@ -268,60 +306,54 @@ function Results({
       className="@container flex min-w-0 scroll-mt-20 flex-col gap-4"
     >
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="min-w-0">
-          <h3 className="text-lg font-semibold wrap-anywhere">
+        <div className="flex min-w-0 items-center gap-2">
+          <h3 className="truncate text-xl font-semibold" title={experiment.name}>
             {experiment.name}
           </h3>
-          <p className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
-            <Badge variant={experiment.version < EXPERIMENT_VERSION ? "warning" : "secondary"}>
-              {versionLabel(experiment.version)}
-            </Badge>
-            #{experiment.id} · {strategyLabels[strategyOf(saved)]} ·{" "}
-            {saved.members.length} 只标的 ·{" "}
-            {money(saved.capital)} 元
-          </p>
+          <span className="flex shrink-0 items-center text-sm text-muted-foreground">
+            #{experiment.id}
+            <SnapshotInfo current={draft} experiment={experiment} />
+          </span>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <SnapshotInfo current={draft} experiment={experiment} />
+          <Button size="sm" variant="outline" disabled={running} onClick={edit}>
+            <SlidersHorizontal data-icon="inline-start" />
+            {record ? "恢复草稿" : "调整参数"}
+          </Button>
           {compareAction}
-          <Button disabled={outdated || running} onClick={create}>
+          <Button size="sm" disabled={outdated || running} onClick={create}>
             <Plus data-icon="inline-start" />
             创建组合
           </Button>
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button variant="ghost" size="icon-sm" aria-label="更多实验操作">
+                <Ellipsis />
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end">
+              <DropdownMenuItem onSelect={history}>
+                <History />{record ? "返回实验记录" : "载入实验"}
+              </DropdownMenuItem>
+              <DropdownMenuItem onSelect={newDraft}><Plus />新建回测</DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
         </div>
       </div>
-      <div className="flex flex-wrap items-center gap-3">
-        <span className="text-sm font-medium">回测区间</span>
-        <YearOptions
-          years={saved.years}
-          change={run}
-          disabled={outdated || running}
-        />
-        <Button
-          variant="outline"
-          size="sm"
-          disabled={outdated || running}
-          title="按当前算法重新计算并更新此区间"
-          onClick={() => run(saved.years || 10, false)}
-        >
-          {running ? (
-            <Spinner data-icon="inline-start" />
-          ) : (
-            <RefreshCw data-icon="inline-start" />
-          )}
-          刷新
-        </Button>
-        <span className="text-xs text-muted-foreground">
-          {r.equity[0]?.date} 至 {r.asof} · 计算于 {r.checked.slice(0, 16).replace("T", " ")}
-        </span>
-      </div>
-      {experiment.version < EXPERIMENT_VERSION && (
+      {archivedRules ? (
+        <Alert variant="warning">
+          <Info />
+          <AlertDescription>
+            历史规则为「{archivedRules}」。重新回测或创建组合时，偏离值按目标仓位的百分比计算，原报告保留。
+          </AlertDescription>
+        </Alert>
+      ) : experiment.version < EXPERIMENT_VERSION && (
         <Alert variant="warning">
           <Info />
           <AlertDescription>
             {!saved.years
-              ? "这是旧版历史报告。点击「刷新」按等比前复权重算近 10 年，原报告会保留。"
-              : "这是旧版快照。点击「刷新」按等比前复权重算当前区间。"}
+              ? "这是旧版历史报告。点击「刷新」按未复权重算近 10 年，原报告会保留。"
+              : "这是旧版快照。点击「刷新」按未复权重算当前区间，原报告会保留。"}
           </AlertDescription>
         </Alert>
       )}
@@ -356,11 +388,12 @@ function Results({
         </Alert>
       )}
       {"balance" in r ? (
-        <BalanceReport report={r} />
+        <BalanceReport report={r} range={range} />
       ) : (
         <ReversalReport
           r={r}
-          seriesName="日线反转"
+          range={range}
+          seriesName="组合"
           version={experiment.version}
         />
       )}
@@ -372,12 +405,14 @@ export const ReversalReport = memo(function ReversalReport({
   r,
   seriesName,
   version,
-  buyAndHold,
+  standalone = false,
+  range,
 }: {
   r: Report;
   seriesName: string;
   version: number;
-  buyAndHold?: Report["equity"];
+  standalone?: boolean;
+  range?: ReactNode;
 }) {
   const saved = r.portfolio;
   const [month, setMonth] = useState("");
@@ -427,7 +462,7 @@ export const ReversalReport = memo(function ReversalReport({
           report={r}
           code={historyCode}
           select={
-            buyAndHold
+            standalone
               ? undefined
               : (next) => {
                   openHistory(next);
@@ -444,12 +479,12 @@ export const ReversalReport = memo(function ReversalReport({
       ) : (
         <Tabs value={view} onValueChange={setView} className="min-w-0 gap-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <TabsList aria-label="回测视图">
+            <TabsList variant="line" className="gap-2 px-0" aria-label="回测视图">
               <TabsTrigger value="overview">
-                {buyAndHold ? "独立表现" : "组合表现"}
+                {standalone ? "独立表现" : "组合表现"}
               </TabsTrigger>
-              {!buyAndHold && (
-                <TabsTrigger value="performance">个股贡献</TabsTrigger>
+              {!standalone && (
+                <TabsTrigger value="performance">成分贡献</TabsTrigger>
               )}
               <TabsTrigger
                 ref={tradesTab}
@@ -460,21 +495,21 @@ export const ReversalReport = memo(function ReversalReport({
               </TabsTrigger>
               <TabsTrigger value="details">成交明细</TabsTrigger>
             </TabsList>
-            {!buyAndHold && view === "trades" && (
-              <StockPicker
-                label="复盘标的"
-                code={code}
-                members={performance.list}
-                select={select}
-              />
-            )}
+            {range ?? <small>{r.equity[0]?.date} 至 {r.asof}</small>}
           </div>
+          {!standalone && view === "trades" && (
+            <StockPicker
+              label="复盘标的"
+              code={code}
+              members={performance.list}
+              select={select}
+            />
+          )}
           <TabsContent value="overview" className="flex min-w-0 flex-col gap-4">
             <Card className="min-w-0">
               {last ? (
                 <EquityReview
                   r={r}
-                  buyAndHold={buyAndHold}
                   seriesName={seriesName}
                   onTrade={(t) => review(t.code, t.bought)}
                 />
@@ -554,20 +589,13 @@ function ReportStats({ report, version }: { report: Report; version: number }) {
             )}
           </div>
           <p>{versionDescription(version)}</p>
-          {report.hold?.length && (
-            <p>
-              买入并持有按初始资金等分，每只最多投入
-              {" "}{money(Math.min(report.portfolio.capital / report.portfolio.members.length, report.portfolio.cap))} 元。
-              各标的在首个可买入的开盘按整手建仓，余款留作现金，持有至期末，不再调仓。
-            </p>
-          )}
           <p>
             累计收益率以初始资金为基准。年化按首末估值日的日历天数折算，单日不计算。
           </p>
           <p>
             成交按买入月归类，盈亏含已平仓收益和期末持仓浮盈亏。
             {report.portfolio.members.length > 1 &&
-              "个股贡献按组合共用资金的实际成交计算。"}
+              "成分贡献按组合共用资金的实际成交计算。"}
           </p>
           {report.basis && (
             <p>

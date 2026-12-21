@@ -416,8 +416,7 @@ pub fn result(c: &Connection, id: i64, code: &str) -> Result<Value> {
         .optional()?
         .context("该标的尚无成功结果")?;
     let report: Report<ExperimentDraft> = serde_json::from_str(&body)?;
-    let hold = service::buy_and_hold(&report)?;
-    Ok(json!({"report":report,"hold":hold}))
+    Ok(json!({"report":report}))
 }
 
 #[test]

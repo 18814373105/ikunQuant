@@ -264,6 +264,7 @@ header.sticky :is(button, a, input, select, textarea, [role="button"]),
   gap: 3px;
 }
 [data-slot="sidebar-separator"] {
+  width: calc(100% - 28px);
   margin-inline: 14px;
 }
 [data-slot="sidebar-footer"] [data-slot="sidebar-separator"] {

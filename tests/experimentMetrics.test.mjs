@@ -2,15 +2,24 @@ import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 import test from "node:test";
 import {
+  EXPERIMENT_VERSION,
   comparisonCurve,
   dateTicks,
   drawdown,
   drawdownPercent,
-  holdCurve,
   metrics,
   versionDescription,
   versionLabel,
 } from "../src/experimentMetrics.ts";
+
+test("未复权回测将分红到账和份额折算单独处理", () => {
+  assert.equal(EXPERIMENT_VERSION, 9);
+  assert.match(versionLabel(9), /未复权成交/);
+  assert.match(versionDescription(9), /发放日收盘转入现金/);
+  assert.match(versionDescription(9), /基金折算单独入账/);
+  assert.doesNotMatch(versionDescription(9), /前复权/);
+  assert.match(versionDescription(8), /等比前复权开盘价/);
+});
 
 test("前复权回测与旧版现金分红报告分别说明口径", () => {
   assert.equal(versionLabel(7), "等比前复权");
@@ -29,6 +38,7 @@ const [a, b, c, d] = ["2025-01-02", "2025-01-03", "2025-01-06", "2025-01-07"];
 function experiment(capital, years, points) {
   return {
     summary: { capital, years },
+    activity: {},
     equity: points.map(([date, value]) => ({ date, value })),
   };
 }
@@ -90,7 +100,10 @@ test("相同区间的收益曲线使用各自初始资金，保留首日收益",
     [b, 450],
   ]);
   const curve = comparisonCurve([first, second]);
-  assert.deepEqual(curve, {
+  const { stats, ...plot } = curve;
+  near(stats[0].total, 0.5);
+  near(stats[1].total, 0.125);
+  assert.deepEqual(plot, {
     dates: [a, b],
     rebase: false,
     data: [
@@ -116,7 +129,8 @@ test("跨区间只在共同日期归零，原始权益和完整区间收益保�
     ]),
   ];
   const original = structuredClone(items);
-  assert.deepEqual(comparisonCurve(items), {
+  const { stats, ...plot } = comparisonCurve(items);
+  assert.deepEqual(plot, {
     dates: [b, c],
     rebase: true,
     data: [
@@ -125,6 +139,11 @@ test("跨区间只在共同日期归零，原始权益和完整区间收益保�
     ],
   });
   assert.deepEqual(items, original);
+  assert.deepEqual(stats.map((x) => [x.base, x.end]), [[120, 180], [240, 180]]);
+  near(stats[0].total * 100, plot.data.at(-1).line0);
+  near(stats[1].total * 100, plot.data.at(-1).line1);
+  near(stats[1].drawdown, 0.25);
+  near(stats[1].annual, 0.75 ** (365 / 3) - 1);
   near(metrics(items[0].equity, 100).total, 0.8);
   near(metrics(items[1].equity, 400).total, -0.25);
 });
@@ -190,7 +209,25 @@ test("没有共同日期或只有一个共同日期时不生成对比曲线", ()
     const curve = comparisonCurve([first, second]);
     assert.deepEqual(curve.dates, expectedDates);
     assert.deepEqual(curve.data, []);
+    assert.deepEqual(curve.stats, []);
   }
+});
+
+test("只统计共同日的调仓、成交、开平仓和回撤，剔除区间外和缺失日", () => {
+  const left = experiment(100, 10, [[a, 200], [b, 100], [c, 20], [d, 110]]);
+  const right = experiment(200, 10, [[b, 240], [d, 210], ["2025-02-03", 250]]);
+  const counts = { plans: 1, trades: 2, closed: 0, wins: 0 };
+  left.activity = { [a]: counts, [b]: counts, [c]: counts, [d]: counts };
+  right.activity = {
+    [b]: { plans: 0, trades: 0, closed: 1, wins: 1 },
+    [d]: { plans: 0, trades: 2, closed: 2, wins: 1 },
+    "2025-02-03": counts,
+  };
+  const { stats: [x, y], dates } = comparisonCurve([left, right]);
+  assert.deepEqual(dates, [b, d]);
+  assert.deepEqual([x.plans, x.trades, x.drawdown], [2, 4, 0]);
+  assert.deepEqual([y.trades, y.closed, y.wins, y.end], [2, 3, 2, 210]);
+  near(y.drawdown, 0.125);
 });
 
 test("初始资金或重基首日权益为零时不生成对比曲线", () => {
@@ -322,14 +359,4 @@ test("日期刻度保留首末交易日，短序列完整展示，长序列只�
   assert.equal(ticks.at(-1), "2449");
   assert.equal(new Set(ticks).size, ticks.length);
   assert.equal(dates.length, 2450);
-});
-
-test("持有对照按日期匹配，首日盈亏计入收益，缺失估值不跨日填充", () => {
-  const points = [a, b, c].map((date) => ({ date }));
-  const hold = [{ date: a, value: 1050 }, { date: c, value: 970 }];
-  assert.deepEqual(holdCurve(points, hold, 1000, false), [1050, null, 970]);
-  const values = holdCurve(points, hold, 1000, true);
-  near(values[0], 5);
-  assert.equal(values[1], null);
-  near(values[2], -3);
 });

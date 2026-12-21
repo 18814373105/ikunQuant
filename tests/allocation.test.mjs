@@ -96,13 +96,16 @@ test("偏离留空和 0 只建仓，目标仓位仍须为正", () => {
     false,
   );
 });
-test("触发边界用百分点，超出可行区间的边界不截断成假信号", () => {
-  assert.equal(limits(allocations["515000"]), "≤ 5% 或 ≥ 15%");
-  assert.equal(limits({ target: 3, threshold: 5 }), "≥ 8%");
-  assert.equal(limits({ target: 96, threshold: 5 }), "≤ 91%");
-  assert.equal(limits({ target: 50, threshold: 60 }), "无法触发");
-  assert.equal(limits({ target: 50, threshold: 60 }, true), "≥ 110%");
+test("按目标仓位计算相对偏离，展示精确且可触发的边界", () => {
+  const gold = { target: 15, threshold: 15 };
+  assert.equal(limits(gold), "≤ 12.75% 或 ≥ 17.25%");
+  assert.equal(limits({target: 33.33, threshold: 1.01}),
+    "≤ 32.993367% 或 ≥ 33.666633%");
+  assert.equal(limits({target: 95, threshold: 10}), "≤ 85.5%");
+  assert.equal(limits({target: 15, threshold: 0}), "仅建仓");
+  assert.equal(allocationLabel(gold), "15% · 相对 ±15%");
 });
+
 test("恢复实验参数与快照隔离，策略切换及单只阈值变更可识别", () => {
   const draft = {
     name: "test",
@@ -110,18 +113,13 @@ test("恢复实验参数与快照隔离，策略切换及单只阈值变更可�
     years: 1,
     members,
     allocations,
-    mode: "full",
   };
   const copy = toDraft(draft);
   assert.ok(!("years" in copy));
   assert.ok(sameDraft(copy, { ...draft, years: 10 }));
   assert.ok(sameDraft(copy, draft));
-  assert.ok(!sameDraft(copy, { ...draft, mode: "half" }));
-  assert.ok(sameDraft(copy, { ...draft, fixed_capital: false }));
-  const fixed = toDraft({ ...draft, fixed_capital: true });
-  assert.equal(fixed.fixed_capital, true);
-  assert.ok(!sameDraft(copy, fixed));
-  const { allocations: _, mode, ...common } = draft;
+  assert.deepEqual(Object.keys(copy).sort(), ["allocations", "capital", "members", "name"]);
+  const { allocations: _, ...common } = draft;
   const reversal = {
     ...common,
     cap: 50000,

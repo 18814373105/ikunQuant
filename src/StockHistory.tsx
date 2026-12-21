@@ -217,7 +217,7 @@ export function MemberHistory({
         <CardTitle className="wrap-anywhere">
           {member.name} · {member.code}
         </CardTitle>
-        <CardDescription>等比前复权日线</CardDescription>
+        <CardDescription>未复权日线</CardDescription>
         <CardAction>
           <HistoryScope full={full} setFull={setFull} />
         </CardAction>
@@ -454,7 +454,7 @@ function HistoryChart({
       </CardContent>
       <CardFooter className="historyFoot @container flex-wrap justify-between gap-3">
         <CardDescription className="basis-full @4xl:basis-auto @4xl:mr-auto">
-          {report && (full ? "等比前复权 · 回测标记 · " : "回测快照 · ")}
+          {report && (full ? "未复权 · 回测标记 · " : "回测快照 · ")}
           {visible[0].date} — {visible.at(-1)!.date}　·　{visible.length} 根日线
           {report && "　·　共 " + events.length + " 个标记"}
         </CardDescription>
@@ -512,9 +512,9 @@ function HistoryChart({
           close={() => setSelected(undefined)}
         />
       )}
-      {report && full && (
+      {report && full && report.basis && report.basis.version >= 6 && report.basis.version <= 8 && (
         <CardFooter>
-          <Badge variant="warning">最新复权价可能与回测成交价不同</Badge>
+          <Badge variant="warning">旧版回测使用前复权价，成交标记与未复权日线可能不同</Badge>
         </CardFooter>
       )}
     </>

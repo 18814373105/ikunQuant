@@ -74,14 +74,11 @@ pub enum Request {
         start: NaiveDate,
         end: NaiveDate,
     },
-    ListedCodes {
+    ListedStocks {
         codes: Vec<String>,
     },
     SearchStocks {
         keyword: String,
-    },
-    Resolve {
-        code: String,
     },
     RunExperiment {
         draft: ResearchDraft,
@@ -154,20 +151,6 @@ pub async fn handle(
         .map_err(|e| (StatusCode::BAD_REQUEST, format!("{e:#}")))
 }
 
-// Derive the comparison from the saved snapshot on both fresh runs and reads.
-// No live prices or writes are required to display a previously saved experiment.
-fn experiment_detail(experiment: experiments::Experiment) -> Result<Value> {
-    let mut result = to_value(&experiment)?;
-    let report = &experiment.report;
-    if let ResearchDraft::Reversal(p) = &report.portfolio {
-        match service::reversal_hold(p, &report.replay) {
-            Ok(curve) => result["report"]["hold"] = to_value(curve)?,
-            Err(e) => result["report"]["hold_error"] = Value::String(format!("{e:#}")),
-        }
-    }
-    Ok(result)
-}
-
 fn dispatch(s: &Server, request: Request) -> Result<Value> {
     use Request::*;
     let mut c = store::db(&s.database)?;
@@ -217,39 +200,14 @@ fn dispatch(s: &Server, request: Request) -> Result<Value> {
             Value::Null
         }
         MemberCache { id } => to_value(service::member_cache(&s.database, id)?)?,
-        StockHistory { code, end } => to_value(crate::market::stock_history(&code, end)?)?,
+        StockHistory { code, end } => to_value(service::stock_history(&s.database, &code, end)?)?,
         MemberQuote { code } => to_value(service::member_quote(&s.database, &code)?)?,
         SpotQuotes { codes } => to_value(spot::quotes(codes)?)?,
         BenchmarkCloses { symbol, start, end } => {
             to_value(service::benchmark_closes(&s.database, &symbol, start, end)?)?
         }
-        ListedCodes { codes } => to_value(spot::listed_codes(codes)?)?,
-        SearchStocks { keyword } => {
-            let mut stocks = crate::market::search_stocks(&keyword)?;
-            let listed = spot::listed_codes(stocks.iter().map(|s| s.code.clone()).collect())?;
-            stocks.retain(|s| listed.contains(&s.code));
-            to_value(stocks)?
-        }
-        Resolve { code } => {
-            ensure!(
-                spot::listed_codes(vec![code.clone()])?.contains(&code),
-                "{code} 已退市，无法添加"
-            );
-            let today = now().date_naive();
-            let q = crate::market::refresh(
-                &crate::market::client()?,
-                &crate::market::symbol(&code)?,
-                today - chrono::Days::new(20),
-                today,
-                None,
-            )?;
-            ensure!(!q.name.is_empty(), "名称解析失败");
-            to_value(Member {
-                code,
-                name: q.name,
-                joined: today.to_string(),
-            })?
-        }
+        ListedStocks { codes } => to_value(crate::market::listed_stocks(codes)?)?,
+        SearchStocks { keyword } => to_value(crate::market::search_stocks(&keyword)?)?,
         RunExperiment {
             mut draft,
             years,
@@ -278,7 +236,7 @@ fn dispatch(s: &Server, request: Request) -> Result<Value> {
             }
             if reuse.unwrap_or(true) {
                 if let Some(saved) = experiments::cached(&c, &draft)? {
-                    let mut result = experiment_detail(saved)?;
+                    let mut result = to_value(saved)?;
                     result["reused"] = Value::Bool(true);
                     return Ok(result);
                 }
@@ -290,7 +248,7 @@ fn dispatch(s: &Server, request: Request) -> Result<Value> {
                 [id],
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )?;
-            experiment_detail(experiments::Experiment {
+            to_value(experiments::Experiment {
                 id,
                 name,
                 favorite,
@@ -302,8 +260,9 @@ fn dispatch(s: &Server, request: Request) -> Result<Value> {
         ExperimentYearValue { id } => {
             let portfolio: String = c.query_row(
                 "SELECT json_extract(body,'$.portfolio') FROM experiments
-                 WHERE id=? AND merged_into IS NULL",
-                [id],
+                 WHERE id=? AND merged_into IS NULL AND json_extract(body,'$.balance.archived_rules') IS NULL
+                   AND json_extract(body,'$.basis.version')=?",
+                rusqlite::params![id, EXPERIMENT_VERSION],
                 |row| row.get(0),
             )?;
             let mut draft: ResearchDraft = serde_json::from_str(&portfolio)?;
@@ -332,7 +291,7 @@ fn dispatch(s: &Server, request: Request) -> Result<Value> {
                 )?)?
             }
         }
-        Experiment { id } => experiment_detail(experiments::get(&c, id)?)?,
+        Experiment { id } => to_value(experiments::get(&c, id)?)?,
         UpdateExperiment { id, name, favorite } => experiments::update(&c, id, name, favorite)?,
         DeleteExperiment { id } => {
             experiments::delete(&c, id)?;
@@ -383,12 +342,12 @@ mod tests {
         let codes = ["159919", "512100", "512800", "159928", "515000"];
         let mut allocations = json!({});
         for (i, code) in codes.iter().enumerate() {
-            allocations[*code] = json!({"target":([30,25,20,15,10][i]),"threshold":5});
+            allocations[*code] = json!({"target":([30,25,20,15,10][i]),"threshold":50});
         }
         let members =
             codes.map(|code| json!({"code":code,"name":format!("ETF {code}"),"joined":""}));
         let input = json!({"name":"五只 ETF","members":members,"id":0,"revision":0,
-            "capital":120000.0,"years":1,"mode":"full","allocations":allocations,
+            "capital":120000.0,"years":1,"allocations":allocations,
             "started":"2020-01-01T00:00:00+08:00","ended":"伪造"});
         let saved = request("save_portfolio", json!({"portfolio":input,"track":false}))?;
         let inactive = json!({"id":saved["id"],"revision":saved["revision"]});
@@ -534,7 +493,7 @@ mod tests {
             [key],
             |r| r.get(0),
         )?;
-        assert!(mail.contains("卖出 6000.00") && mail.contains("5.00 个百分点"));
+        assert!(mail.contains("卖出 6000.00") && mail.contains("触及上限 15%"));
         assert_eq!(mail.matches("计划买入").count(), 4);
         let keys = rows
             .as_array()
@@ -646,7 +605,7 @@ mod tests {
                     from: crate::market::HISTORY_START.to_string(),
                     through: end.to_string(),
                     actions: Default::default(),
-                    latest_ex_date: None,
+
                     invalid_days: vec![],
                     bars,
                 },
@@ -661,7 +620,7 @@ mod tests {
         };
         let run = |draft: &Value| request("run_experiment", json!({"draft":draft}));
         let draft = json!({
-            "name":"平衡","capital":120000.0,"years":1,"mode":"full",
+            "name":"平衡","capital":120000.0,"years":1,
             "members":[{"code":"510500","name":"乙"},{"code":"510300","name":"甲"}],
             "allocations":{"510300":{"target":50.0,"threshold":5.0},
                            "510500":{"target":50.0,"threshold":5.0}}
@@ -686,7 +645,7 @@ mod tests {
         assert_eq!(report["balance"]["plans"][0]["kind"], "initial");
         assert_eq!(report["balance"]["plans"][2]["status"], "pending");
         assert_eq!(report["equity"][3]["value"], 133895.);
-        assert_eq!(report["balance"]["hold"][3]["value"], 119929.2);
+        assert!(report["balance"].get("hold").is_none());
         let list = |strategy: &str| {
             request(
                 "experiments",
@@ -703,9 +662,10 @@ mod tests {
         assert_eq!(summary["strategy"], "balance");
         assert_eq!(summary["trade_count"], 4);
         assert_eq!(summary["plan_count"], 2);
-        assert_eq!(summary["hold_value"], 119929.2);
+        assert!(summary.get("hold_value").is_none());
         assert_eq!(summary["value"], 133895.);
-        assert_eq!(summary["mode"], "full");
+        assert!(summary.get("mode").is_none());
+        assert_eq!(report["balance"]["plans"][1]["orders"][0]["threshold"], 2.5);
         assert_eq!(summary["allocations"], draft["allocations"]);
         for key in ["cap", "giveback", "filters"] {
             assert!(summary.get(key).is_none());
@@ -713,10 +673,18 @@ mod tests {
         let comparison = request("compare_experiments", json!({"ids":[id,first["id"]]}))?;
         assert_eq!(comparison[0]["summary"], *summary);
         assert_eq!(comparison[0]["members"], draft["members"]);
-        for key in ["wins", "closed"] {
-            assert_eq!(comparison[0].get(key), Some(&Value::Null));
-            assert_eq!(comparison[1][key], 0);
+        let activity = comparison[0]["activity"].as_object().unwrap();
+        for (key, count) in [("plans", 2), ("trades", 4)] {
+            let total: u64 = activity
+                .values()
+                .map(|day| day[key].as_u64().unwrap())
+                .sum();
+            assert_eq!(total, count);
         }
+        assert_eq!(comparison[1]["activity"], json!({}));
+        let mut points = draft.clone();
+        points["threshold_unit"] = json!("points");
+        assert!(run(&points).is_err());
         let mut passive = draft.clone();
         for code in ["510300", "510500"] {
             passive["allocations"][code]["threshold"] = json!(0.0);
@@ -726,7 +694,6 @@ mod tests {
             held["report"]["balance"]["plans"].as_array().unwrap().len(),
             1
         );
-        assert_eq!(held["report"]["balance"]["hold"], held["report"]["equity"]);
         assert_eq!(
             request("experiment", json!({"id":held["id"]}))?["report"]["portfolio"],
             passive
@@ -779,7 +746,7 @@ mod tests {
         assert_eq!(recomputed["version"], EXPERIMENT_VERSION);
         assert!(recomputed.get("reused").is_none());
         let mut changed = full.clone();
-        changed["mode"] = json!("half");
+        changed["allocations"]["510300"]["threshold"] = json!(7.5);
         let miss = switch(&changed)?;
         assert_ne!(miss["id"], recent["id"]);
         assert!(miss.get("reused").is_none());
@@ -815,15 +782,12 @@ mod tests {
         assert_eq!(
             c.query_row("SELECT COUNT(*) FROM experiments", [], |r| r
                 .get::<_, usize>(0))?,
-            4
+            4 // Reversal plus three distinct balance configurations.
         );
         let mut full = reversal.clone();
         full["years"] = json!(0);
         let reversal_all = run(&full)?;
-        assert_eq!(
-            reversal_all["report"]["hold"][0]["date"],
-            original.bars[2].date
-        );
+        assert!(reversal_all["report"].get("hold").is_none());
         assert!(all["report"].get("hold").is_none());
         assert_eq!(reversal_all["report"]["portfolio"]["years"], 10);
         assert_eq!(
@@ -917,7 +881,7 @@ mod tests {
                     name: "fixture".into(),
                     source: "fixture".into(),
                     actions: Default::default(),
-                    latest_ex_date: None,
+
                     invalid_days: vec![],
                     from: "2000-01-01".into(),
                     through: end.to_string(),
@@ -946,13 +910,10 @@ mod tests {
         assert_eq!(first["report"]["portfolio"], draft);
         assert_eq!(first["report"]["trades"][0]["qty"], 900);
         assert_eq!(first["report"]["trades"][0]["bought"], bars[3].date);
-        let hold = &first["report"]["hold"];
-        assert_eq!(hold.as_array().unwrap().len(), bars.len());
-        assert_eq!(hold[0]["date"], bars[0].date);
-        assert_eq!(hold[0]["value"], 100000. - 900. - 5.94);
+        assert!(first["report"].get("hold").is_none());
         let reused = run(&draft)?;
         assert_eq!(reused["reused"], true);
-        assert_eq!(&reused["report"]["hold"], hold);
+        assert!(reused["report"].get("hold").is_none());
         let values = first["report"]["equity"]
             .as_array()
             .unwrap()
@@ -1075,7 +1036,8 @@ mod tests {
             results[1],
             json!({
                 "summary": summary, "members":second["report"]["portfolio"]["members"],
-                "equity":equity, "closed":0, "wins":0, "notes": second["report"]["notes"]
+                "equity":equity, "notes": second["report"]["notes"],
+                "activity":{(bars[3].date.clone()):{"plans":0,"trades":1,"closed":0,"wins":0}}
             })
         );
         assert_eq!(request("delete_experiment", json!({"id":b}))?, Value::Null);

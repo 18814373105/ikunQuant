@@ -62,8 +62,6 @@ import {
   color,
   filterNames,
   strategyLabels,
-  balanceModes,
-  weightBasis,
 } from "./types";
 import { allocationLabel, allocationTotals } from "./allocation";
 import { signed } from "./Sheets";
@@ -72,13 +70,13 @@ import {
   comparisonCurve,
   dateTicks,
   drawdownPercent,
-  metrics,
   versionDescription,
   versionLabel,
 } from "./experimentMetrics";
 
 type Actions = { choose: ChooseExperiment; busy: boolean };
 type Reports = { items: Comparison[] };
+type ComparisonResult = ReturnType<typeof comparisonCurve>;
 
 export default function ExperimentComparison({
   selected,
@@ -92,6 +90,7 @@ export default function ExperimentComparison({
   useEffect(() => {
     let current = true;
     setError("");
+    setItems(undefined);
     invoke<Comparison[]>("compare_experiments", {
       ids: selected.map((x) => x.id),
     })
@@ -105,6 +104,7 @@ export default function ExperimentComparison({
       current = false;
     };
   }, [selected, reload]);
+  const result = useMemo(() => items && comparisonCurve(items), [items]);
   return (
     <>
       <div className="flex flex-wrap items-center gap-3">
@@ -121,18 +121,18 @@ export default function ExperimentComparison({
           error={error}
           retry={() => setReload((r) => r + 1)}
         />
-      ) : !items ? (
+      ) : !items || !result ? (
         <Skeleton className="h-80" role="status" aria-label="读取对比实验" />
       ) : (
         <>
-          <Curves items={items} />
+          <Curves items={items} result={result} />
           <Tabs defaultValue="metrics" className="min-w-0 gap-3">
             <TabsList aria-label="对比内容">
               <TabsTrigger value="metrics">指标与参数</TabsTrigger>
               <TabsTrigger value="members">成分差异</TabsTrigger>
             </TabsList>
             <TabsContent value="metrics">
-              <Results items={items} busy={busy} choose={choose} />
+              <Results items={items} result={result} busy={busy} choose={choose} />
             </TabsContent>
             <TabsContent value="members">
               <Members items={items} />
@@ -144,11 +144,8 @@ export default function ExperimentComparison({
   );
 }
 
-function Curves({ items }: Reports) {
-  const { data, dates, rebase } = useMemo(
-    () => comparisonCurve(items),
-    [items],
-  );
+function Curves({ items, result }: Reports & { result: ComparisonResult }) {
+  const { data, dates, rebase } = result;
   const config: ChartConfig = {};
   const mixed = items.some(
     (x) => x.summary.strategy !== items[0].summary.strategy,
@@ -194,23 +191,23 @@ function Curves({ items }: Reports) {
                 <PopoverTitle>收益率走势</PopoverTitle>
                 <PopoverDescription>
                   {rebase
-                    ? "仅比较各实验都有估值的日期。以各自首个共同交易日的收盘权益为基准。"
+                    ? "从共同首日收盘权益起算，沿用当时持仓，不重新建仓。"
                     : "各实验的区间相同，收益率按各自的初始资金计算。"}
                 </PopoverDescription>
               </PopoverHeader>
               <PopoverHeader>
-                <PopoverTitle>原区间指标</PopoverTitle>
+                <PopoverTitle>区间指标</PopoverTitle>
                 <PopoverDescription>
-                  指标使用每份报告的完整区间。年化收益率按首末估值日相隔的自然天数折算。
+                  收益与回撤只取图中共同交易日。年化按首末日相隔的自然天数折算。
                 </PopoverDescription>
                 {items.some((x) => x.summary.strategy === "balance") && (
                   <PopoverDescription>
-                    调仓计划含未完成计划，不含首次建仓。
+                    调仓按计划日统计，不含首次建仓。成交按成交日统计。
                   </PopoverDescription>
                 )}
                 {items.some((x) => x.summary.strategy === "reversal") && (
                   <PopoverDescription>
-                    反转胜率只统计已平仓交易。
+                    反转开仓、平仓分别按买卖日统计，胜率只看区间内平仓的交易。
                   </PopoverDescription>
                 )}
               </PopoverHeader>
@@ -372,74 +369,56 @@ function percent(value: number | null) {
   );
 }
 
-function Results({ items, choose, busy }: Reports & Actions) {
+function Results({
+  items, result, choose, busy,
+}: Reports & Actions & { result: ComparisonResult }) {
   const [differences, setDifferences] = useState(false);
-  const original = items.map(({ summary, equity }) =>
-    metrics(equity, summary.capital),
-  );
+  const { stats, dates, rebase } = result;
   const balance = items.some((x) => x.summary.strategy === "balance");
   const reversal = items.some((x) => x.summary.strategy === "reversal");
   const summaries = items.map((x) => x.summary);
   const na = "无此项";
-  const rows: [string, React.ReactNode[]][] = [
-    [
-      "实际区间",
-      summaries.map((s) => (
-        <small>
-          {s.start} 至 {s.asof}
-        </small>
-      )),
-    ],
-    ["累计收益率", original.map((x) => percent(x.total))],
-    ["年化收益率", original.map((x) => percent(x.annual))],
-    ["最大回撤", original.map((x) => drawdownPercent(x.drawdown))],
-    ["期末权益 / 元", summaries.map((s) => money(s.value))],
-  ];
-  if (balance)
+  const rows: [string, React.ReactNode[]][] = [];
+  if (stats.length) {
+    if (rebase) rows.push(["首日收盘权益 / 元", stats.map((x) => money(x.base))]);
     rows.push(
-      [
-        "买入并持有收益率",
-        summaries.map((s) =>
-          s.strategy === "balance" ? percent(s.hold_value / s.capital - 1) : na,
-        ),
-      ],
-      [
-        "调仓计划（不含首建）",
-        summaries.map((s) =>
-          s.strategy === "balance" ? s.plan_count + " 份" : na,
-        ),
-      ],
-      [
-        "平衡成交（含首建）",
-        summaries.map((s) =>
-          s.strategy === "balance" ? s.trade_count + " 笔" : na,
-        ),
-      ],
+      ["累计收益率", stats.map((x) => percent(x.total))],
+      ["年化收益率", stats.map((x) => percent(x.annual))],
+      ["最大回撤", stats.map((x) => drawdownPercent(x.drawdown))],
+      ["期末权益 / 元", stats.map((x) => money(x.end))],
     );
-  if (reversal)
-    rows.push(
-      [
-        "反转交易 / 已平仓",
-        items.map(({ summary: s, closed }) =>
-          s.strategy === "reversal"
-            ? s.trade_count + " / " + closed + " 笔"
-            : na,
-        ),
-      ],
-      [
-        "平仓胜率",
-        items.map(({ wins, closed }) =>
-          wins === null
+    if (balance)
+      rows.push(
+        [
+          "调仓计划（不含首建）",
+          stats.map((x, i) => summaries[i].strategy === "balance" ? x.plans + " 份" : na),
+        ],
+        [
+          "平衡成交（含首建）",
+          stats.map((x, i) => summaries[i].strategy === "balance" ? x.trades + " 笔" : na),
+        ],
+      );
+    if (reversal)
+      rows.push(
+        [
+          "反转开仓 / 平仓",
+          stats.map((x, i) => summaries[i].strategy === "reversal"
+            ? x.trades + " / " + x.closed + " 笔"
+            : na),
+        ],
+        [
+          "平仓胜率",
+          stats.map(({ wins, closed }, i) => summaries[i].strategy !== "reversal"
             ? na
-            : closed
-              ? money((wins * 100) / closed) + "%"
-              : "—",
-        ),
-      ],
-    );
+            : closed ? money((wins * 100) / closed) + "%" : "—"),
+        ],
+      );
+  }
   const params: [string, string[]][] = [
-    ["策略", summaries.map((s) => strategyLabels[s.strategy])],
-    ["初始资金 / 元", summaries.map((s) => money(s.capital))],
+    ["策略", summaries.map((s) => s.strategy === "balance" && s.archived_rules
+      ? "动态平衡 · " + s.archived_rules
+      : strategyLabels[s.strategy])],
+    ["策略本金 / 元", summaries.map((s) => money(s.capital))],
     [
       "参与 / 配置标的",
       summaries.map((s) => s.covered_count + " / " + s.member_count + " 只"),
@@ -448,18 +427,6 @@ function Results({ items, choose, busy }: Reports & Actions) {
   ];
   if (balance)
     params.push(
-      [
-        "仓位计算基准",
-        summaries.map((s) =>
-          s.strategy === "balance" ? weightBasis(s.fixed_capital) : na,
-        ),
-      ],
-      [
-        "再平衡方式",
-        summaries.map((s) =>
-          s.strategy === "balance" ? balanceModes[s.mode] : na,
-        ),
-      ],
       [
         "初始现金比例",
         summaries.map((s) =>
@@ -496,8 +463,11 @@ function Results({ items, choose, busy }: Reports & Actions) {
     );
   return (
     <Card className="gap-4">
-      <CardHeader className="flex flex-row items-center">
-        <CardTitle>原区间指标与策略参数</CardTitle>
+      <CardHeader className="flex flex-wrap items-center gap-2">
+        <CardTitle>{stats.length ? "区间指标与策略参数" : "策略参数"}</CardTitle>
+        {!!stats.length && (
+          <CardDescription>{dates[0]} 至 {dates.at(-1)}</CardDescription>
+        )}
         <Field className="ml-auto w-fit" orientation="horizontal">
           <Checkbox
             id="params-only"
@@ -509,13 +479,13 @@ function Results({ items, choose, busy }: Reports & Actions) {
       </CardHeader>
       <CardContent className="[&_[data-slot=table-container]]:max-h-[62vh]">
         <Table
-          aria-label="原区间指标与策略参数"
+          aria-label="区间指标与策略参数"
           className="text-right tabular-nums [&_td]:px-1 [&_th]:px-1"
         >
           <TableHeader className="sticky top-0 z-10 bg-card">
             <TableRow>
               <TableHead className="sticky left-0 z-1 bg-card text-left pr-4">
-                原始报告
+                实验
               </TableHead>
               {items.map(({ summary: s }, i) => (
                 <TableHead key={s.id} className="min-w-40 py-2 text-right">
@@ -614,7 +584,7 @@ function Members({ items }: Reports) {
     const values = items.map(({ summary: s }, i) => {
       if (!sets[i].has(code)) return null;
       if (s.strategy === "reversal") return "已配置";
-      return allocationLabel(s.allocations[code]);
+      return allocationLabel(s.allocations[code], s.archived_rules);
     });
     return { code, name, values, shared: values.every((v) => v === values[0]) };
   });
@@ -628,7 +598,7 @@ function Members({ items }: Reports) {
             {distinct.length} / {all.length} 只
           </Badge>
         </CardTitle>
-        {balance && <CardDescription>目标仓位 ± 允许偏离</CardDescription>}
+        {balance && <CardDescription>目标仓位与允许偏离</CardDescription>}
         <CardAction>
           <Field orientation="horizontal">
             <Checkbox

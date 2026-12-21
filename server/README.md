@@ -7,6 +7,7 @@ Mac 和 Windows 桌面应用读取同一个 Rust 服务。日线反转和动态�
 - 本机服务地址为 `http://127.0.0.1:17860`。另一台电脑在同一可信局域网内使用 `http://<服务机的局域网 IP>:17860`。
 - 点击桌面窗口左下角的服务连接状态，填写地址和令牌。应用会先验证地址和访问令牌，验证通过才保存。两端使用同一个令牌。首次在 Windows 调试时，启动桌面项目的 `pnpm tauri dev`，再填写服务地址和令牌。客户端启动、窗口重新获得焦点和前台每 30 秒会更新组合与看板。并发修改同一个组合时，服务器会拒绝旧版本的保存请求。
 - 当前 Mac 的私密服务配置为 `~/Library/Application Support/local.portfolio.researchdesk/server/server.json`，服务地址与客户端令牌保存在同级应用目录内的 `connection.json`。可在本机读取该文件的 `token` 字段，交给自己的另一台设备。请把包含令牌的文件留在个人账户目录。
+- 在服务端私密配置中填写必需的 `fuyao_api_key`，保存后重启服务。密钥只用于访问 `https://fuyao.aicubes.cn/api/`，不发送给桌面端。不要把服务端配置提交到仓库或复制到其他设备。
 - 当前服务主库是 `~/Library/Application Support/local.portfolio.researchdesk/server/portfolio.sqlite3`。原桌面库留在上一级目录，保存迁移时的数据。后续备份以服务主库为准。
 - 本地 SMTP 投递到 Mailpit。服务机上的测试收件箱是 `http://127.0.0.1:18025`，SMTP 监听 `127.0.0.1:11025`。标有「本地联调测试组合」的邮件来自隔离测试库。
 
@@ -31,12 +32,19 @@ Mailpit 命令可使用已安装的可执行文件。在本次调试工作区，
 
 ## 数据库升级
 
-升级前备份主库并同步更新 Mac、Windows 客户端与服务端。运行中的主库可用 `sqlite3 /path/to/portfolio.sqlite3 ".backup '/path/to/backup.sqlite3'"` 取得一致快照。切换服务时先停止旧端写入。启动新版服务会自动迁移到 SQLite `user_version=7`，迁移事务失败会回滚。降级时恢复旧库备份。
+升级前备份主库并同步更新 Mac、Windows 客户端与服务端。运行中的主库可用 `sqlite3 /path/to/portfolio.sqlite3 ".backup '/path/to/backup.sqlite3'"` 取得一致快照。切换服务时先停止旧端写入。启动新版服务会自动迁移到 SQLite `user_version=11`，迁移事务失败会回滚。降级时恢复旧库备份。
 
+- v11 按原报告重建实验对比数据，记录每日调仓、成交、平仓和盈利笔数，保留原报告和实验编号。
 - v7 新增标的池 `stock_pools`、批次 `stock_batches`、逐只进度和摘要 `stock_items`、完整报告 `stock_results`。从 v6 升级不改写实验、正式组合或监控记录。删除池仍可查看和重试历史批次。
 - v6 新增 `monitor_rounds`、`strategy_signals` 和唯一邮件键 `mail_outbox.signal_key`。按原组合与启动时间整理运行记录，从监控快照及日志还原信号，保留已有成交和已发送记录。迁移不产生新提醒。
 - 已停止的旧轮次若无结束时间，`ended` 为 `"unknown"`。缺少配置快照时 `snapshot_missing=true`。活动反转轮次中早于新生效时间的待成交信号标为取消。已有这类成交时，服务会记录警告，下一次重算持仓可能变化。
 - v4 先补充 `experiment_index.strategy`，既有实验归为 `reversal`。v3 先为独立实验建立索引及对比数据，保留实验 ID 和原始报告。早于 v3 的库会先移除绑定正式组合的旧研究快照，保留组合、监控快照、买卖日志、检查记录、邮件队列和行情缓存。
+
+## 本地行情库
+
+SQLite 主库的 `quotes` 表按交易所和代码保存未复权日线及权益事件，键为 `daily-v9:sh513100` 等。股票用同花顺，ETF 用通达信。仅用于股票历史图的扩展序列使用 `daily-v9:chart:` 前缀。新请求不读取旧复权或还原价格。无需手动导入、清库或修改数据库版本。
+
+回测报告 `actions[代码][生效日]` 保存每股现金额 `cash`、每份增加比例 `bonus`、登记日 `record_date` 和现金发放日 `pay_date`。实际折算倍数为 1 加 `bonus`。权益点中的 `receivable`、`dividends_paid` 和 `dividend_tax` 分别为应收、累计税前到账和累计红利税。
 
 ## API
 
@@ -46,27 +54,29 @@ Mailpit 命令可使用已安装的可执行文件。在本次调试工作区，
 
 | 方法 | 参数与行为 |
 | --- | --- |
+| `search_stocks` | 传 `{keyword}`。按名称或代码检索同花顺扶摇 `meta/tickers/list` 的沪深 A 股和 ETF，支持空格分词，精确匹配优先，最多 30 条 |
+| `listed_stocks` | 传 `{codes}`。返回目录中已上市的代码到证券名称的映射，供批量添加、复制及候选列表使用。共享服务缓存扶摇目录 1 小时 |
 | `stock_pools` | 按创建顺序返回已保存的池。客户端将各池按代码去重生成「全部标的」，同一代码取首个池的名称 |
 | `save_stock_pool` | 传 `{pool}`，含 `id`、`revision`、`name`、`members`。新建时前两项为 0。池名唯一，成员含 `code` 和 `name`，池内代码不可重复。返回保存后的池及新版本号 |
 | `delete_stock_pool` | 传 `{id,revision}`。编辑和删除均拒绝过期版本 |
 | `run_stock_batch` | 传 `{pool_id,draft}`。仅接受日线反转草稿，名称为池名，成员可选子集。全部标的用 `pool_id=0` 和名称「全部标的」。准备好日历及启用的 G6 数据后返回批次摘要，准备失败时不建批次 |
 | `stock_batches`、`stock_batch` | 前者按编号倒序返回批次摘要。后者传 `{id}`，另含逐只 `items`，每项含 `code`、`name`、`summary` 与 `error`，不读取完整报告 |
 | `retry_stock` | 传 `{id,code}`。仅失败项可重新排队，沿用原批次的参数、区间、指数和 G6 数据 |
-| `stock_result` | 传 `{id,code}`，返回成功项的 `report` 和与权益日期对齐的持有基准 `hold` |
+| `stock_result` | 传 `{id,code}`，返回成功项的 `report` |
 
 所有客户端的批次共用 4 个单只计算线程。服务重启后继续尚无摘要和错误的任务。批次的 `completed` 包含 `failed`，重试时两者均减一。逐只独立使用全部初始资金，批次不写入组合实验、监控信号或提醒。
 
-单只摘要的 `total`、`annual`、`drawdown`、`win_rate`、`hold_return` 均为比例，回撤取正值。单日年化和无平仓时的胜率为 `null`。`trade_count` 含预热期带入的交易，`closed` 为已平仓笔数，`fill_count` 只统计区间内实际买卖次数。`trend` 最多保留 36 个累计收益率采样点，`warning_count` 为行情提示条数。
+单只摘要的 `total`、`annual`、`drawdown`、`win_rate` 均为比例，回撤取正值。单日年化和无平仓时的胜率为 `null`。`trade_count` 含预热期带入的交易，`closed` 为已平仓笔数，`fill_count` 只统计区间内实际买卖次数。`trend` 最多保留 36 个累计收益率采样点，`warning_count` 为行情提示条数。
 
 ### 研究实验
 
-`run_experiment` 接收独立的 `draft`，共有实验名称、成分代码与名称、初始资金。日线反转额外传 `cap`、`filters`、`giveback`。动态平衡额外传 `mode`（`full` 或 `half`）和按六位代码索引的 `allocations`。每项包含 `target`（目标仓位百分数）和 `threshold`（允许偏离百分点），例如 `{"target":10,"threshold":5}`。目标仓位须为正。桌面端将空偏离提交为 `threshold: 0`，该成分仅参与首次建仓并持续计入总权益，后续不触发调仓，也不产生跟随委托。两组参数不能混用。区间由与 `draft` 并列的 `years` 指定，省略或 0 表示最长可用区间，另可选 1、3、5、10 年。兼容旧版草稿内的年数。相同标的代码集合及资金、策略参数共用编号，名称不参与匹配。默认复用已有区间结果，命中时返回 `reused: true`。传 `reuse: false` 可重算并更新所选区间。返回值，包括 `id`、`name`、`favorite`、`version` 和 `report`。展示名与报告中运行时的名称分开保存。版本 1 是旧实验，版本 2 的 `report.basis` 包含固定预热起点、计划起点和上证收盘快照。固定年数时按估值日倒推年数并额外预热 150 个自然日，保留原买卖及期初持仓规则。
+`run_experiment` 接收独立的 `draft`，共有实验名称、成分代码与名称、初始资金。日线反转额外传 `cap`、`filters`、`giveback`。动态平衡只需传按六位代码索引的 `allocations`。每项包含目标仓位 `target` 和相对偏离百分比 `threshold`。例如 `{"target":15,"threshold":15}` 的触发边界为 12.75% 与 17.25%。目标按含现金的当前总权益计算，触发后按目标仓位全额调整。旧规则报告只保留历史结果，不复用为现行策略结果。成交计划中的 `threshold` 记录换算后的百分点距离。首建按组合总预算分配整手，费用及滑点计入预算，目标现金留在账户内。目标仓位须为正。桌面端将空偏离提交为 `threshold: 0`，该成分仅参与首次建仓并持续计入总权益，后续不触发调仓，也不产生跟随委托。两组参数不能混用。区间由与 `draft` 并列的 `years` 指定，省略或 0 表示最长可用区间，另可选 1、3、5、10 年。兼容旧版草稿内的年数。同一回测口径内，相同标的代码集合及资金、策略参数共用编号，名称不参与匹配。默认复用已有区间结果，命中时返回 `reused: true`。传 `reuse: false` 可重算并更新所选区间。返回值，包括 `id`、`name`、`favorite`、`version` 和 `report`。展示名与报告中运行时的名称分开保存。版本 1 是旧实验，版本 2 的 `report.basis` 包含固定预热起点、计划起点和上证收盘快照。固定年数时按估值日倒推年数并额外预热 150 个自然日，保留原买卖及期初持仓规则。
 
 - `experiments` 使用 `offset` 和 `limit` 读取分页摘要，每页 1–100 条。可传 `query`（名称、标的或 `#编号`）、`favorite`、`years`、`strategy`（`balance` 或 `reversal`）、`sort`（`id`、`return` 或 `drawdown`）和 `descending`，默认按编号倒序。
 - `update_experiment` 接收 `id` 和要改的 `name` 或 `favorite`，只更改检索表并返回最新摘要。使用 `delete_experiment {id}` 永久删除指定实验。
-- `compare_experiments {ids}` 按请求顺序返回 2–5 份不同实验的摘要、成分、日期与权益、平仓与获利笔数和行情提示。缺少任意一份会返回该实验编号。对比不读取全量 K 线或重跑策略。
+- `compare_experiments {ids}` 按请求顺序返回 2–5 份不同实验的摘要、成分、日期与权益、每日计划和交易统计（activity）及行情提示。缺少任意一份会返回该实验编号。对比不读取全量 K 线或重跑策略。
 
-动态平衡的报告在 `balance` 中保留按交易日对齐的收盘权重 `weights`、买入并持有权益 `hold` 和含逐笔执行记录的 `plans`。首建计划与再平衡计划分开。摘要里的 `plan_count` 不含首建，`trade_count` 为含首建的实际成交笔数，`hold_value` 为持有对照的期末权益。动态平衡的对比条目中 `closed` 和 `wins` 返回 `null`。
+动态平衡的报告在 `balance` 中保留按交易日对齐的收盘权重 `weights` 和含逐笔执行记录的 `plans`。首建计划与再平衡计划分开。摘要里的 `plan_count` 不含首建，`trade_count` 为含首建的实际成交笔数。动态平衡的对比条目中 `closed` 和 `wins` 返回 `null`。
 
 实验不会启动监控或发出提醒。创建正式组合只复制配置。删除实验不影响已创建的组合，删除组合也保留实验。
 
@@ -103,6 +113,7 @@ Mailpit 命令可使用已安装的可执行文件。在本次调试工作区，
   "listen": "127.0.0.1:17860",
   "database": "portfolio.sqlite3",
   "token": "<替换为本机生成的随机访问令牌>",
+  "fuyao_api_key": "<同花顺扶摇 API 密钥>",
   "mail": {
     "host": "127.0.0.1",
     "port": 11025,
@@ -122,3 +133,5 @@ cargo test --locked --manifest-path server/Cargo.toml replay_to_local_inbox -- -
 ```
 
 第二条命令要求本机 Mailpit 已在 11025 端口监听。它在独立数据库中生成当日买卖信号，重复提交并确认只投递两封测试邮件。
+
+使用隔离库验证行情时，通过环境变量 `HITHINK_FINANCE_API_KEY` 提供密钥，然后运行 `cargo test --locked --manifest-path server/Cargo.toml -- --ignored --test-threads=1 live_ real_etf_restart`。测试会占用扶摇调用额度。

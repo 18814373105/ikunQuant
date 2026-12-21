@@ -46,7 +46,6 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip";
 import { Spinner } from "@/components/ui/spinner";
-import { customTitlebar } from "@/components/ui/titlebar";
 import {
   money,
   type Portfolio,
@@ -169,7 +168,8 @@ export function WorkspaceSidebar({
   connect: () => void;
   running: boolean;
 }) {
-  const { open, isMobile } = useSidebar();
+  const { open: desktopOpen, isMobile } = useSidebar();
+  const open = isMobile || desktopOpen;
   const connection = connected
     ? loaded
       ? "共享服务已连接"
@@ -178,13 +178,12 @@ export function WorkspaceSidebar({
   const chart = source ?? selected;
   return (
     <Sidebar collapsible="icon">
-      <SidebarHeader
-        data-tauri-drag-region={customTitlebar ? "deep" : undefined}
-        className="h-14 flex-row items-center justify-end px-3 group-data-[collapsible=icon]:justify-center"
-      >
-        <SidebarToggle label={open || isMobile ? "收起侧栏" : "展开侧栏"} />
-      </SidebarHeader>
-      <SidebarContent className="gap-1">
+      {isMobile && (
+        <SidebarHeader className="flex-row justify-end">
+          <SidebarToggle label="收起侧栏" />
+        </SidebarHeader>
+      )}
+      <SidebarContent className="gap-1 pt-0.5">
         {groups.map(({ title, items }) => (
           <SidebarGroup className="desktop-nav" key={title}>
             {open && title && <SidebarGroupLabel>{title}</SidebarGroupLabel>}

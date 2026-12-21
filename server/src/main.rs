@@ -4,6 +4,7 @@ mod dividends;
 mod engine;
 mod execution;
 mod experiments;
+mod fuyao;
 mod mail;
 mod market;
 mod model;
@@ -34,6 +35,7 @@ struct Settings {
     database: PathBuf,
     token: String,
     mail: mail::Settings,
+    fuyao_api_key: String,
 }
 struct Server {
     database: PathBuf,
@@ -65,6 +67,7 @@ async fn main() -> Result<()> {
         settings.token.len() >= 32 && settings.token.bytes().all(|b| b.is_ascii_graphic()),
         "请使用至少 32 位的随机访问令牌"
     );
+    fuyao::configure(&settings.fuyao_api_key)?;
     let database = path.parent().unwrap().join(settings.database);
     let lock = fs::OpenOptions::new()
         .create(true)

@@ -30,7 +30,6 @@ import {
   FieldError,
 } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
-import { Progress } from "@/components/ui/progress";
 import {
   Select,
   SelectContent,
@@ -45,7 +44,7 @@ import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { invoke } from "./api";
 import { RequestError } from "./RequestError";
-import { MemberFields, useListedCodes } from "./StrategyFields";
+import { MemberFields, useListedStocks } from "./StrategyFields";
 import {
   splitCodes,
   uniqueStocks,
@@ -97,7 +96,6 @@ function PoolForm({ pool, pools, portfolios, saved }: EditorProps) {
   const [tab, setTab] = useState("select");
   const [text, setText] = useState("");
   const [source, setSource] = useState("");
-  const [progress, setProgress] = useState(0);
   const [pending, setPending] = useState<"resolve" | "save" | null>(null);
   const [error, setError] = useState("");
   const [attempted, setAttempted] = useState(false);
@@ -105,8 +103,7 @@ function PoolForm({ pool, pools, portfolios, saved }: EditorProps) {
   const available = uniqueStocks(
     [...pools, ...portfolios].flatMap((p) => p.members),
   );
-  const listed = useListedCodes(available);
-  const universe = available.filter((s) => listed.has(s.code));
+  const listed = useListedStocks(available);
   const sources = [
     ...portfolios.map((p) => ({
       id: "portfolio-" + p.id,
@@ -130,43 +127,30 @@ function PoolForm({ pool, pools, portfolios, saved }: EditorProps) {
   const included = new Set(members.map((m) => m.code));
   const incoming = codes.filter((code) => !included.has(code));
   const repeated = duplicates + codes.length - incoming.length;
-  const toCopy = picked?.members.filter((m) => listed.has(m.code) && !included.has(m.code)) ?? [];
+  const toCopy = picked?.members.flatMap(({ code }) =>
+    listed[code] && !included.has(code) ? [{ code, name: listed[code] }] : [],
+  ) ?? [];
   function merge(stocks: Stock[]) {
     setMembers(uniqueStocks([...members, ...stocks]));
   }
   async function parse() {
     if (busy || invalid.length || !incoming.length) return;
     setPending("resolve");
-    setProgress(0);
     setError("");
-    const known = new Map([...universe, ...members].map((s) => [s.code, s]));
-    const failures = new Map<string, string>();
-    const queue = incoming.filter((code) => !known.has(code));
-    setProgress(incoming.length - queue.length);
-    async function worker() {
-      for (let code = queue.shift(); code; code = queue.shift()) {
-        try {
-          const row = await invoke<Stock>("resolve", { code });
-          known.set(code, row);
-        } catch (e) {
-          failures.set(code, String(e));
-        }
-        setProgress((n) => n + 1);
+    try {
+      const names = await invoke<Record<string, string>>("listed_stocks", { codes: incoming });
+      merge(incoming.flatMap((code) => names[code] ? [{ code, name: names[code] }] : []));
+      const failed = incoming.filter((code) => !names[code]);
+      setText(failed.join("\n"));
+      if (failed.length) {
+        setError("同花顺沪深股票与 ETF 目录中未找到 " + failed.join("、"));
+      } else {
+        setTab("select");
       }
-    }
-    await Promise.all(
-      Array.from({ length: Math.min(4, queue.length) }, worker),
-    );
-    merge(incoming.flatMap((c) => known.get(c) ?? []));
-    const failed = incoming.filter((code) => failures.has(code));
-    setText(failed.join("\n"));
-    setPending(null);
-    if (failed.length) {
-      setError(
-        failed.map((code) => code + " · " + failures.get(code)).join("\n"),
-      );
-    } else {
-      setTab("select");
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setPending(null);
     }
   }
   async function save() {
@@ -233,10 +217,9 @@ function PoolForm({ pool, pools, portfolios, saved }: EditorProps) {
             <MemberFields
               label={direct ? "直接添加的标的" : undefined}
               members={members}
-              universe={universe}
+              listed={listed}
               change={setMembers}
-              pending={pending}
-              setResolving={(v) => setPending(v ? "resolve" : null)}
+              busy={busy}
             />
           </TabsContent>
           <TabsContent value="codes">
@@ -261,12 +244,6 @@ function PoolForm({ pool, pools, portfolios, saved }: EditorProps) {
                   </FieldError>
                 )}
               </Field>
-              {pending === "resolve" && (
-                <Progress
-                  aria-label="代码解析进度"
-                  value={(progress / incoming.length) * 100}
-                />
-              )}
               <div className="flex items-center justify-end gap-2">
                 {repeated > 0 && (
                   <Badge variant="secondary" className="mr-auto">

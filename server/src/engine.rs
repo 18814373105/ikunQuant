@@ -13,7 +13,7 @@ struct State {
     position: Option<usize>,
     last_bearish_low: Option<f64>,
 }
-const LOT: u64 = 100;
+pub(crate) const LOT: u64 = 100;
 
 pub(crate) fn round_lot(amount: f64, price: f64) -> u64 {
     let lots = (amount / price / LOT as f64).floor() as u64;

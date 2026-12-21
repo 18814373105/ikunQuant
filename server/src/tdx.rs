@@ -1,5 +1,7 @@
+mod history;
 use anyhow::{ensure, Context, Result};
 use chrono::NaiveDate;
+pub(crate) use history::history;
 use reqwest::blocking::Client;
 use std::{
     collections::BTreeMap,

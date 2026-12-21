@@ -264,7 +264,8 @@ export function Experiments({
             // Fill only the visible page, one backtest at a time.
             for (const item of data.items) {
               if (!current) return;
-              if (item.years === 1 || item.year_value != null) continue;
+              if (item.version !== EXPERIMENT_VERSION || item.years === 1 || item.year_value != null) continue;
+              if (item.strategy === "balance" && item.archived_rules) continue;
               let result: ExperimentRow;
               try {
                 const year_value = await invoke<number>("experiment_year_value", {
@@ -607,6 +608,7 @@ export function Experiments({
                           >
                             <span className="truncate" title={item.name}>
                               {item.name}
+                              {item.strategy === "balance" && item.archived_rules && " · 历史规则"}
                             </span>
                           </Button>
                           <ExperimentDetails item={item} />
@@ -622,6 +624,8 @@ export function Experiments({
                         <TableCell className="text-right font-medium">
                           {yearPct !== null ? (
                             <span className={color(yearPct)}>{signed(yearPct)}%</span>
+                          ) : item.strategy === "balance" && item.archived_rules ? (
+                            "—"
                           ) : item.yearError ? (
                             <Button variant="ghost" size="xs" title={item.yearError} onClick={refresh}>
                               重试
@@ -783,7 +787,7 @@ export function InactivePortfolios({
                   </div>
                   <small className="shrink-0">
                     {balance
-                      ? (p.fixed_capital ? "初始现金 " : "目标现金 ") + allocationTotals(p.allocations).cash + "%"
+                      ? "目标现金 " + allocationTotals(p.allocations).cash + "%"
                       : "单只上限 " + p.cap.toLocaleString("zh-CN")}
                   </small>
                 </div>

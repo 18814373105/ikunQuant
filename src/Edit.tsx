@@ -21,7 +21,7 @@ import { allocationsFor, allocationTotals } from "./allocation";
 import {
   AmountField,
   MemberFields,
-  useListedCodes,
+  useListedStocks,
   StrategyFields,
   validAmount,
 } from "./StrategyFields";
@@ -65,13 +65,12 @@ export function Edit({
 }) {
   const [p, setPortfolio] = useState(initial);
   const [error, setError] = useState("");
-  const [pending, setPending] = useState<"resolve" | "save" | null>(null);
+  const [busy, setBusy] = useState(false);
   const [submitted, setSubmitted] = useState(false);
   const [confirming, setConfirming] = useState(false);
-  const busy = pending !== null;
   const monitored = !!p.started;
-  const listed = useListedCodes(monitored || strategyOnly ? [] : universe);
   const fromExperiment = sourceCapital !== undefined;
+  const listed = useListedStocks(monitored || strategyOnly || fromExperiment ? [] : universe);
   const balance = "allocations" in p;
   const requiredMembers = balance ? 2 : 1;
   const nameInvalid = submitted && !p.name.trim();
@@ -89,14 +88,13 @@ export function Edit({
   function switchStrategy(value: string) {
     if (!value || value === strategyOf(p)) return;
     if ("allocations" in p) {
-      const { allocations, mode, fixed_capital, ...common } = p;
+      const { allocations, ...common } = p;
       update({ ...blank(), ...common });
     } else {
       const { cap, filters, giveback, ...common } = p;
       update({
         ...common,
         allocations: allocationsFor(p.members, {}),
-        mode: "full",
       });
     }
   }
@@ -112,7 +110,7 @@ export function Edit({
   async function save(track: boolean) {
     if (!validate()) return;
     setError("");
-    setPending("save");
+    setBusy(true);
     try {
       const saved = await invoke<Portfolio>("save_portfolio", {
         portfolio: { ...p, name: p.name.trim() },
@@ -122,7 +120,7 @@ export function Edit({
     } catch (e) {
       setError(String(e));
     } finally {
-      setPending(null);
+      setBusy(false);
     }
   }
   function submit(event: FormEvent<HTMLFormElement>) {
@@ -215,7 +213,7 @@ export function Edit({
               </Field>
               {!strategyOnly && (
                 <MemberFields
-                  universe={universe.filter((m) => listed.has(m.code))}
+                  listed={listed}
                   members={p.members}
                   change={(selection) => {
                     const members = selection.map(
@@ -235,10 +233,7 @@ export function Edit({
                         : { ...p, members },
                     );
                   }}
-                  pending={pending}
-                  setResolving={(resolving) =>
-                    setPending(resolving ? "resolve" : null)
-                  }
+                  busy={busy}
                   invalid={membersInvalid && !p.members.length}
                 />
               )}
@@ -253,8 +248,8 @@ export function Edit({
                   <BalanceFields
                     draft={p}
                     disabled={busy}
-                    configure={({ mode, allocations, fixed_capital }) =>
-                      update({ ...p, mode, allocations, fixed_capital })
+                    configure={({ allocations }) =>
+                      update({ ...p, allocations })
                     }
                   />
                   {p.members.length < 2 && (
@@ -292,8 +287,8 @@ export function Edit({
               variant="outline"
               disabled={busy || !validConfiguration}
             >
-              {pending === "save" && <Spinner data-icon="inline-start" />}
-              {pending === "save"
+              {busy && <Spinner data-icon="inline-start" />}
+              {busy
                 ? "正在保存…"
                 : fromExperiment
                   ? "创建组合"

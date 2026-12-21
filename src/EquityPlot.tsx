@@ -39,8 +39,7 @@ import { signed } from "./Sheets";
 const config = {
   strategy: { label: "组合权益", color: "var(--primary)" },
   benchmark: { label: "基准指数", color: "var(--warning)" },
-  passive: { label: "买入并持有", color: "var(--negative)" },
-  loss: { label: "回撤", color: "var(--muted-foreground)" },
+  loss: { label: "回撤", color: "var(--chart-4)" },
 } satisfies ChartConfig;
 
 type Episode = ReturnType<typeof drawdown>;
@@ -51,7 +50,6 @@ type ChartProps = {
   capital: number;
   percent?: boolean;
   benchmark?: (number | null)[];
-  passive?: (number | null)[];
   indexName?: string;
   episode?: Episode;
   focused?: boolean;
@@ -162,7 +160,6 @@ const EquityCharts = memo(function EquityCharts({
   capital,
   percent = false,
   benchmark,
-  passive,
   indexName,
   episode,
   focused,
@@ -174,12 +171,12 @@ const EquityCharts = memo(function EquityCharts({
     () =>
       points.map((p, i) => ({
         date: p.date,
+        cash: p.cash,
         strategy: percent ? (p.value / capital - 1) * 100 : p.value,
         benchmark: benchmark?.[i],
-        passive: passive?.[i],
         loss: episode && -100 * episode.daily[i],
       })),
-    [points, capital, percent, benchmark, passive, episode],
+    [points, capital, percent, benchmark, episode],
   );
   const baseline = percent ? 0 : capital;
   const isLong =
@@ -217,7 +214,7 @@ const EquityCharts = memo(function EquityCharts({
     <>
       <div
         className={
-          episode ? "relative h-52 shrink-0" : "relative min-h-32 flex-1"
+          episode ? "relative h-[clamp(13rem,calc(100dvh-32rem),27rem)] shrink-0" : "relative min-h-32 flex-1"
         }
       >
         <ChartContainer
@@ -227,7 +224,7 @@ const EquityCharts = memo(function EquityCharts({
           <AreaChart {...chartProps}>
             <defs>
               <linearGradient id={gradient} x1="0" y1="0" x2="0" y2="1">
-                <stop stopColor="var(--color-strategy)" stopOpacity={0.45} />
+                <stop stopColor="var(--color-strategy)" stopOpacity={0.21} />
                 <stop
                   offset="1"
                   stopColor="var(--color-strategy)"
@@ -243,6 +240,7 @@ const EquityCharts = memo(function EquityCharts({
               axisLine={false}
               tickLine={false}
               minTickGap={32}
+              hide={!!episode}
               height={26}
               tickMargin={8}
               tickFormatter={(date) =>
@@ -254,7 +252,7 @@ const EquityCharts = memo(function EquityCharts({
               tick={tick}
               axisLine={false}
               tickLine={false}
-              tickCount={4}
+              tickCount={episode ? 6 : 4}
               width={64}
               domain={[
                 (low: number) => Math.min(low, baseline),
@@ -289,14 +287,26 @@ const EquityCharts = memo(function EquityCharts({
               content={
                 <ChartTooltipContent
                   labelFormatter={(date) => date}
-                  formatter={(v, name) => (
-                    <div className="flex w-full items-center justify-between gap-4">
-                      <span className="text-muted-foreground">
-                        {name === "passive" ? "买入并持有"
-                          : name === "benchmark" ? indexName
-                          : percent ? "组合收益率" : "组合权益"}
-                      </span>
-                      <strong>{valueLabel(Number(v))}</strong>
+                  formatter={(v, name, item) => (
+                    <div className="grid w-full gap-1.5">
+                      <div className="flex items-center justify-between gap-4">
+                        <span className="text-muted-foreground">
+                          {name === "benchmark" ? indexName : percent ? "组合收益率" : "组合权益"}
+                        </span>
+                        <strong>{valueLabel(Number(v))}</strong>
+                      </div>
+                      {name === "benchmark" && (
+                        <div className="flex items-center justify-between gap-4">
+                          <span className="text-muted-foreground">{percent ? "较指数" : "权益差"}</span>
+                          <strong>{signed(item.payload.strategy - Number(v))}{percent ? " 个百分点" : " 元"}</strong>
+                        </div>
+                      )}
+                      {name === "strategy" && !percent && (
+                        <div className="flex items-center justify-between gap-4">
+                          <span className="text-muted-foreground">可用现金</span>
+                          <strong>¥{money(item.payload.cash)}</strong>
+                        </div>
+                      )}
                     </div>
                   )}
                 />
@@ -313,17 +323,6 @@ const EquityCharts = memo(function EquityCharts({
               fill={`url(#${gradient})`}
               fillOpacity={1}
             />
-            {passive && (
-              <Line
-                type="linear"
-                dataKey="passive"
-                stroke="var(--color-passive)"
-                strokeDasharray="6 3"
-                dot={false}
-                isAnimationActive={false}
-                strokeWidth={1.8}
-              />
-            )}
             {benchmark && (
               <Line
                 type="linear"
@@ -358,10 +357,21 @@ const EquityCharts = memo(function EquityCharts({
           </div>
           <ChartContainer
             config={config}
-            className="aspect-auto h-20 w-full cursor-crosshair"
+            className="aspect-auto h-28 w-full cursor-crosshair"
           >
             <AreaChart {...chartProps}>
-              <XAxis dataKey="date" hide />
+              <XAxis
+                dataKey="date"
+                ticks={dateTicks(points, 9)}
+                interval="preserveStartEnd"
+                tick={tick}
+                axisLine={false}
+                tickLine={false}
+                minTickGap={16}
+                height={26}
+                tickMargin={8}
+                tickFormatter={(date) => isLong ? date.slice(0, 7) : date.slice(5)}
+              />
               <YAxis
                 orientation="right"
                 tick={tick}
@@ -383,7 +393,11 @@ const EquityCharts = memo(function EquityCharts({
                 isAnimationActive={false}
                 dot={false}
               />
-              <ChartTooltip content={() => null} cursor={false} />
+              <ChartTooltip
+                isAnimationActive={false}
+                cursor={false}
+                content={<ChartTooltipContent formatter={(v) => "回撤 " + money(Number(v)) + "%"} />}
+              />
               <Cursor data={data} loss />
               {!!episode.depth && (
                 <ReferenceDot

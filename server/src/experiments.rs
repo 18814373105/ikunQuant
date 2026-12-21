@@ -3,7 +3,7 @@ use anyhow::{ensure, Context, Result};
 use rusqlite::{params, Connection, OptionalExtension, Row, Transaction, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Serialize)]
 pub struct Experiment {
@@ -27,6 +27,10 @@ pub fn migrate_from_v3(tx: &Transaction<'_>) -> Result<()> {
             strategy TEXT NOT NULL DEFAULT 'reversal'
          );",
     )?;
+    rebuild_comparisons(tx, true)
+}
+
+pub fn rebuild_comparisons(tx: &Transaction<'_>, create_index: bool) -> Result<()> {
     // Read one report at a time. Preserve every ID and the exact bytes of each original body.
     let ids = tx
         .prepare("SELECT id FROM experiments")?
@@ -43,27 +47,51 @@ pub fn migrate_from_v3(tx: &Transaction<'_>) -> Result<()> {
             "UPDATE experiments SET comparison=? WHERE id=?",
             params![comparison(&report), id],
         )?;
-        index(tx, id, &report, 1)?;
+        if create_index {
+            index(tx, id, &report, 1)?;
+        }
     }
     Ok(())
 }
 
+#[derive(Default, Serialize)]
+struct Activity {
+    plans: usize,
+    trades: usize,
+    closed: usize,
+    wins: usize,
+}
+
 fn comparison(report: &Report<ResearchDraft>) -> String {
     let r = &report.replay;
-    let (closed, wins) = match &report.portfolio {
-        ResearchDraft::Balance(_) => (None, None),
-        ResearchDraft::Reversal(_) => {
-            let closed = r.trades.iter().filter(|t| t.sold.is_some());
-            let wins = closed.clone().filter(|t| t.pnl() > 0.).count();
-            (Some(closed.count()), Some(wins))
+    let mut activity: BTreeMap<&str, Activity> = BTreeMap::new();
+    if let Some(balance) = &r.balance {
+        for plan in &balance.plans {
+            if plan.kind == crate::balance::PlanKind::Rebalance {
+                activity.entry(&plan.date).or_default().plans += 1;
+            }
+            for order in plan.orders.iter().filter(|o| o.qty > 0) {
+                if let Some(day) = &order.day {
+                    activity.entry(day).or_default().trades += 1;
+                }
+            }
         }
-    };
+    } else {
+        for trade in &r.trades {
+            activity.entry(&trade.bought).or_default().trades += 1;
+            if let Some(day) = &trade.sold {
+                let counts = activity.entry(day).or_default();
+                counts.closed += 1;
+                counts.wins += usize::from(trade.pnl() > 0.);
+            }
+        }
+    }
     let equity = r
         .equity
         .iter()
         .map(|p| json!({"date":p.date,"value":p.value}))
         .collect::<Vec<_>>();
-    json!({"members":report.portfolio.members(),"equity":equity,"closed":closed,"wins":wins,"notes":r.notes}).to_string()
+    json!({"members":report.portfolio.members(),"equity":equity,"activity":activity,"notes":r.notes}).to_string()
 }
 
 // Match src/experimentMetrics.ts, without adding a fictitious opening day.
@@ -101,10 +129,54 @@ fn config_key(draft: &ResearchDraft) -> String {
     codes.sort_unstable();
     let mut config = json!(draft);
     let fields = config.as_object_mut().unwrap();
+    fields.insert("basis".into(), json!(EXPERIMENT_VERSION));
     fields.remove("name");
     fields.remove("years");
     fields.insert("members".into(), json!(codes));
     config.to_string()
+}
+
+// Run before older migrations deserialize portfolios. Preserve past fills and equity,
+// but isolate incompatible reports from the cache for the single current strategy.
+pub fn migrate_balance_rules(tx: &Transaction<'_>, version: i64) -> Result<()> {
+    tx.execute_batch(
+        "UPDATE portfolios SET body=json_remove(body,'$.mode','$.fixed_capital','$.threshold_unit')
+                      WHERE json_type(body,'$.mode') IS NOT NULL",
+    )?;
+    if version >= 6 {
+        tx.execute_batch("UPDATE monitor_rounds SET snapshot=json_remove(snapshot,'$.mode','$.fixed_capital','$.threshold_unit')
+                          WHERE json_type(snapshot,'$.mode') IS NOT NULL")?;
+    }
+    for table in ["experiments", "runs", "experiment_periods"] {
+        if table == "experiment_periods" && version < 8 {
+            continue;
+        }
+        tx.execute_batch(&format!(
+            "UPDATE {table} SET body=json_remove(
+             CASE WHEN json_extract(body,'$.portfolio.mode')='full'
+                   AND json_extract(body,'$.portfolio.threshold_unit')='relative'
+                   AND NOT coalesce(json_extract(body,'$.portfolio.fixed_capital'),0)
+                  THEN body ELSE json_set(body,'$.balance.archived_rules',
+                    CASE WHEN json_extract(body,'$.portfolio.fixed_capital') THEN '固定本金' ELSE '总权益' END ||
+                    CASE WHEN json_extract(body,'$.portfolio.threshold_unit')='relative' THEN ' · 相对偏离' ELSE ' · 百分点' END ||
+                    CASE WHEN json_extract(body,'$.portfolio.mode')='half' THEN ' · 修正一半' ELSE ' · 全额恢复' END)
+             END,'$.portfolio.mode','$.portfolio.fixed_capital','$.portfolio.threshold_unit')
+             WHERE json_type(body,'$.portfolio.mode') IS NOT NULL"
+        ))?;
+    }
+    tx.execute_batch(
+        "UPDATE experiment_index SET summary=json_remove(json_set(summary,'$.archived_rules',
+          (SELECT json_extract(body,'$.balance.archived_rules') FROM experiments WHERE id=experiment_index.id)),
+          '$.mode','$.fixed_capital','$.threshold_unit')
+         WHERE strategy='balance' AND json_type(summary,'$.mode') IS NOT NULL")?;
+    if version >= 8 {
+        tx.execute_batch(
+            "UPDATE experiment_index SET config=CASE
+                WHEN json_extract(summary,'$.archived_rules') IS NOT NULL THEN json_object('archive',id)
+                ELSE json_remove(config,'$.mode','$.fixed_capital','$.threshold_unit') END
+             WHERE strategy='balance' AND config IS NOT NULL")?;
+    }
+    Ok(())
 }
 
 pub fn migrate_v8(tx: &Transaction<'_>) -> Result<()> {
@@ -124,13 +196,16 @@ pub fn migrate_v8(tx: &Transaction<'_>) -> Result<()> {
         .query_map([], |row| row.get::<_, i64>(0))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     for id in ids {
-        let json: String = tx.query_row(
-            "SELECT json_extract(body,'$.portfolio') FROM experiments WHERE id=?",
+        let (json, archived): (String, Option<String>) = tx.query_row(
+            "SELECT json_extract(body,'$.portfolio'),json_extract(body,'$.balance.archived_rules') FROM experiments WHERE id=?",
             [id],
-            |row| row.get(0),
+            |row| Ok((row.get(0)?,row.get(1)?)),
         )?;
         let draft: ResearchDraft = serde_json::from_str(&json)?;
-        let key = config_key(&draft);
+        let key = match archived {
+            Some(label) => json!({"archive":label,"draft":config_key(&draft)}).to_string(),
+            None => config_key(&draft),
+        };
         if let Some((main, years)) = find(tx, &key)? {
             tx.execute(
                 "UPDATE experiments SET merged_into=? WHERE id=?",
@@ -216,11 +291,11 @@ fn index(c: &Connection, id: i64, report: &Report<ResearchDraft>, version: u32) 
                 .filter(|order| order.qty > 0)
                 .count();
             summary["allocations"] = json!(draft.allocations);
-            summary["mode"] = json!(draft.mode);
-            summary["fixed_capital"] = json!(draft.fixed_capital);
+            if let Some(label) = &balance.archived_rules {
+                summary["archived_rules"] = json!(label);
+            }
             summary["plan_count"] = json!(plan_count);
             summary["trade_count"] = json!(fills);
-            summary["hold_value"] = json!(balance.hold.last().context("缺少买入并持有对照")?.value);
             "balance"
         }
         _ => anyhow::bail!("实验配置和回测结果的策略不一致"),
@@ -360,6 +435,9 @@ fn read_experiment(row: &Row<'_>) -> Result<Experiment> {
 
 fn summary(row: &Row<'_>) -> Result<Value> {
     let mut item: Value = serde_json::from_str(row.get_ref("summary")?.as_str()?)?;
+    item.as_object_mut()
+        .context("实验摘要格式无效")?
+        .remove("hold_value");
     item["id"] = row.get::<_, i64>("id")?.into();
     item["name"] = row.get::<_, String>("name")?.into();
     item["favorite"] = row.get::<_, bool>("favorite")?.into();
@@ -426,7 +504,7 @@ pub fn list(c: &mut Connection, query: Query) -> Result<Value> {
     let mut q = tx.prepare(&format!(
         "SELECT id,name,favorite,version,strategy,summary,
           (SELECT json_extract(p.body,'$.equity[#-1].value') FROM experiment_periods p
-           WHERE p.experiment=experiment_index.id AND p.years=1 AND p.version={EXPERIMENT_VERSION}) AS year_value
+           WHERE p.experiment=experiment_index.id AND p.years=1 AND p.version=experiment_index.version) AS year_value
          {filter}
         ORDER BY {order} {direction}, id DESC LIMIT ?5 OFFSET ?6"
     ))?;
@@ -513,16 +591,63 @@ mod tests {
     use crate::store;
 
     #[test]
-    fn fixed_capital_separates_experiment_keys_without_invalidating_old_reports() {
-        let mut raw =
-            json!({"name":"旧实验","capital":200000.0,"members":[],"allocations":{},"mode":"full"});
-        let key = |raw: &Value| config_key(&serde_json::from_value(raw.clone()).unwrap());
-        let original = key(&raw);
-        assert!(!original.contains("fixed_capital"));
-        raw["fixed_capital"] = json!(false);
-        assert_eq!(key(&raw), original);
-        raw["fixed_capital"] = json!(true);
-        assert_ne!(key(&raw), original);
+    fn fixed_balance_keeps_old_snapshots_out_of_the_current_cache() -> Result<()> {
+        let path = std::env::temp_dir().join(format!("balance-v9-{}.db", std::process::id()));
+        store::init(&path)?;
+        let c = store::db(&path)?;
+        let draft: ResearchDraft = serde_json::from_value(json!({
+            "name":"黄金","capital":150000.0,"members":[{"code":"518850","name":"黄金"}],
+            "allocations":{"518850":{"target":15.0,"threshold":15.0}},"years":10
+        }))?;
+        let current = config_key(&draft);
+        for id in [16, 17] {
+            let mut p = json!(&draft);
+            p["mode"] = json!("full");
+            if id == 17 {
+                p["threshold_unit"] = json!("relative");
+            }
+            let body = json!({
+                "portfolio":p, "balance":{"plans":[], "weights":[]},
+                "kind":"research", "asof":"2026-01-05", "checked":"2026-01-05",
+                "equity":[{"date":"2026-01-05","value":id,"held":[],"cash":0}],
+                "bars":{}, "trades":[], "events":[], "skipped":[], "notes":[], "sources":{}
+            })
+            .to_string();
+            let mut config: Value = serde_json::from_str(&current)?;
+            config["mode"] = json!("full");
+            if id == 17 {
+                config["threshold_unit"] = json!("relative");
+            }
+            c.execute(
+                "INSERT INTO experiments(id,comparison,body) VALUES(?,'{}',?)",
+                params![id, body],
+            )?;
+            c.execute("INSERT INTO experiment_index(id,name,version,members,summary,years,growth,drawdown,strategy,config)
+                      VALUES(?,'黄金',8,'518850',?,10,0,0,'balance',?)",params![id,p.to_string(),config.to_string()])?;
+            c.execute(
+                "INSERT INTO experiment_periods VALUES(?,1,8,?)",
+                params![id, body],
+            )?;
+        }
+        c.pragma_update(None, "user_version", 9)?;
+        store::init(&path)?;
+        store::init(&path)?;
+        assert_eq!(find(&c, &current)?, Some((17, 10)));
+        for id in [16, 17] {
+            let (summary,body,period):(String,String,String)=c.query_row(
+              "SELECT i.summary,e.body,p.body FROM experiment_index i JOIN experiments e USING(id)
+               JOIN experiment_periods p ON p.experiment=i.id WHERE i.id=?",[id],|r| Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?;
+            assert_eq!(body, period);
+            let report: Value = serde_json::from_str(&body)?;
+            let index: Value = serde_json::from_str(&summary)?;
+            assert_eq!(report["portfolio"], json!(&draft));
+            assert_eq!(report["equity"][0]["value"], id);
+            assert_eq!(report["balance"]["archived_rules"], index["archived_rules"]);
+            assert_eq!(index["archived_rules"].is_string(), id == 16);
+        }
+        drop(c);
+        std::fs::remove_file(path)?;
+        Ok(())
     }
 
     #[test]
@@ -589,7 +714,7 @@ mod tests {
         let mut c = store::db(&path)?;
         assert_eq!(
             c.query_row("PRAGMA user_version", [], |r| r.get::<_, u32>(0))?,
-            9
+            11
         );
         let original = get(&c, 10)?;
         assert_eq!(original.name, "展示名");
@@ -611,6 +736,7 @@ mod tests {
         let ids = [10, 8, 30, 16, 15];
         let projection = compare(&mut c, &ids)?;
         for (i, id) in ids.iter().enumerate() {
+            assert_eq!(projection[i]["activity"], json!({}));
             let summary = &projection[i]["summary"];
             assert_eq!(summary["id"], *id);
             assert_eq!(summary["version"], 1);

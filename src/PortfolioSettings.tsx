@@ -18,8 +18,6 @@ import { TableCell, TableRow } from "@/components/ui/table";
 import { allocationTotals, limits } from "./allocation";
 import { Sheet } from "./Sheets";
 import {
-  balanceModes,
-  weightBasis,
   filterNames,
   money,
   strategyLabels,
@@ -124,15 +122,12 @@ export function PortfolioSettings({
       </div>
       {"allocations" in p ? (
         <>
-          <p>
-            {weightBasis(p.fixed_capital)} · {balanceModes[p.mode]} · 初始现金{" "}
-            {allocationTotals(p.allocations).cash}%
-          </p>
+          <p>目标现金 {allocationTotals(p.allocations).cash}%</p>
 
           <ScrollArea className="**:data-[slot=scroll-area-viewport]:max-h-80">
             <Sheet
               label="目标仓位与触发条件"
-              columns={["标的", "目标仓位", "阈值 / 百分点", "触发条件"]}
+              columns={["标的", "目标仓位", "相对偏离 / %", "触发条件"]}
             >
               {p.members.map(({ code, name }) => {
                 const a = p.allocations[code];
@@ -146,7 +141,7 @@ export function PortfolioSettings({
                     <TableCell>
                       {a.threshold === 0 ? "—" : "±" + a.threshold}
                     </TableCell>
-                    <TableCell>{limits(a, p.fixed_capital)}</TableCell>
+                    <TableCell>{limits(a)}</TableCell>
                   </TableRow>
                 );
               })}

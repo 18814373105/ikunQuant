@@ -13,17 +13,12 @@ export const strategyLabels = {
   reversal: "日线反转",
   balance: "动态平衡",
 } as const;
-export const balanceModes = { full: "全额恢复", half: "修正一半" } as const;
-export const weightBasis = (fixed?: boolean) =>
-  fixed ? "固定初始本金" : "当前总权益复投";
 export type Allocation = { target: number; threshold: number };
 export type BalanceDraft = Pick<
   Draft,
   "name" | "members" | "capital"
 > & {
   allocations: Record<string, Allocation>;
-  mode: keyof typeof balanceModes;
-  fixed_capital?: boolean;
 };
 export type ResearchDraft = Draft | BalanceDraft;
 export const strategyOf = (draft: ResearchDraft): Strategy =>
@@ -127,8 +122,6 @@ export type Report = {
   checked: string;
   bars: Record<string, Bar[]>;
   equity: Point[];
-  hold?: Pick<Point, "date" | "value">[];
-  hold_error?: string;
   trades: Trade[];
   events: Entry[];
   skipped: Entry[];
@@ -160,11 +153,11 @@ export type BalanceOrder = Allocation & {
   shares_after: number;
 };
 export type BalanceResult = {
+  archived_rules?: string;
   shares?: Record<string, number>;
   dividends?: Record<string, number>;
   plans: BalancePlan[];
   weights: Record<string, number>[];
-  hold: Point[];
 };
 export type BalanceReportData = Omit<Report, "portfolio"> & {
   portfolio: BalanceDraft & { years: number };
@@ -177,9 +170,9 @@ export type Experiment = Metadata & { report: ResearchReport };
 export type ExperimentSummary = Metadata &
   (
     | ({ strategy: "reversal" } & Pick<Draft, "cap" | "filters" | "giveback">)
-    | ({ strategy: "balance"; plan_count: number; hold_value: number } & Pick<
+    | ({ strategy: "balance"; plan_count: number; archived_rules?: string } & Pick<
         BalanceDraft,
-        "allocations" | "mode" | "fixed_capital"
+        "allocations"
       >)
   ) & {
     capital: number;
@@ -199,8 +192,12 @@ export type Comparison = {
   summary: ExperimentSummary;
   members: Draft["members"];
   equity: Pick<Point, "date" | "value">[];
-  closed: number | null;
-  wins: number | null;
+  activity: Record<string, {
+    plans: number;
+    trades: number;
+    closed: number;
+    wins: number;
+  }>;
   notes: string[];
 };
 
@@ -211,8 +208,6 @@ export function toDraft(source: ResearchDraft): ResearchDraft {
   if ("allocations" in source) {
     return {
       ...common,
-      mode: source.mode,
-      fixed_capital: source.fixed_capital,
       allocations: structuredClone(source.allocations),
     };
   }
@@ -235,11 +230,7 @@ export function sameDraft(a: ResearchDraft, b: ResearchDraft) {
   )
     return false;
   if ("allocations" in a) {
-    if (
-      !("allocations" in b) ||
-      a.mode !== b.mode ||
-      !!a.fixed_capital !== !!b.fixed_capital
-    ) return false;
+    if (!("allocations" in b)) return false;
     return a.members.every(({ code }) => {
       const x = a.allocations[code],
         y = b.allocations[code];

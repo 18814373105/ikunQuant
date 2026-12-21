@@ -1,6 +1,6 @@
 import { useEffect, useId, useState } from "react";
 import { toast } from "sonner";
-import { Check, Plus } from "lucide-react";
+import { Check } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Checkbox } from "@/components/ui/checkbox";
 import {
@@ -34,10 +34,8 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { Spinner } from "@/components/ui/spinner";
-import { RequestError } from "./RequestError";
 import { invoke } from "./api";
-import { filterNames, type Draft, type Member } from "./types";
+import { filterNames, type Draft } from "./types";
 
 export function validAmount(value: number) {
   return Number.isFinite(value) && value >= 1 && +value.toFixed(2) === value;
@@ -199,105 +197,84 @@ export function GivebackField({
   );
 }
 
-export function useListedCodes(stocks: Draft["members"]) {
+export function useListedStocks(stocks: Draft["members"]) {
   const key = [...new Set(stocks.map((m) => m.code))].sort().join(",");
-  const [listed, setListed] = useState(new Set<string>());
+  const [names, setNames] = useState<Record<string, string>>({});
   useEffect(() => {
+    setNames({});
     if (!key) return;
     let active = true;
-    invoke<string[]>("listed_codes", { codes: key.split(",") })
-      .then((codes) => {
-        if (active) setListed(new Set(codes));
+    invoke<Record<string, string>>("listed_stocks", { codes: key.split(",") })
+      .then((rows) => {
+        if (active) setNames(rows);
       })
-      .catch(() => {
-        if (active) {
-          setListed(new Set());
-          toast.error("暂时无法核实本地标的的上市状态，请稍后重试");
-        }
+      .catch((error) => {
+        if (active) toast.error("无法读取同花顺证券目录", { description: String(error) });
       });
     return () => {
       active = false;
     };
   }, [key]);
-  return listed;
+  return names;
+}
+
+export function useStockSearch(keyword: string) {
+  const [result, setResult] = useState<{
+    keyword: string;
+    rows: Draft["members"];
+    error?: string;
+  }>();
+  useEffect(() => {
+    setResult(undefined);
+    if (!keyword) return;
+    let active = true;
+    const timer = window.setTimeout(async () => {
+      try {
+        const rows = await invoke<Draft["members"]>("search_stocks", { keyword });
+        if (active) setResult({ keyword, rows });
+      } catch (error) {
+        if (active) setResult({ keyword, rows: [], error: String(error) });
+      }
+    }, 200);
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+    };
+  }, [keyword]);
+  return result?.keyword === keyword ? result : undefined;
 }
 
 export function MemberFields({
   label = "成分标的",
   members,
-  universe,
+  listed,
   change,
-  monitored = false,
   invalid,
-  pending,
-  setResolving,
+  busy = false,
 }: {
   members: Draft["members"];
-  universe: Draft["members"];
+  listed: Record<string, string>;
   change: (members: Draft["members"]) => void;
   label?: string;
-  monitored?: boolean;
   invalid?: boolean;
-  pending: "resolve" | "save" | null;
-  setResolving: (resolving: boolean) => void;
+  busy?: boolean;
 }) {
   const id = useId();
   const [query, setQuery] = useState("");
   const [selectedOnly, setSelectedOnly] = useState(false);
-  const [error, setError] = useState("");
-  const [search, setSearch] = useState<{
-    keyword: string;
-    rows: Draft["members"];
-    failed?: boolean;
-  }>();
-  const busy = pending !== null;
-  const keyword = query.trim();
-  const localOnly = monitored || selectedOnly;
-  const fullCode = /^\d{6}$/.test(keyword);
-  const lookup = localOnly || fullCode ? "" : keyword;
-
-  useEffect(() => {
-    if (!lookup) return;
-    let active = true;
-    const timer = window.setTimeout(async () => {
-      try {
-        const rows = await invoke<Draft["members"]>("search_stocks", {
-          keyword: lookup,
-        });
-        if (active) setSearch({ keyword: lookup, rows });
-      } catch {
-        if (active) setSearch({ keyword: lookup, rows: [], failed: true });
-      }
-    }, 250);
-    return () => {
-      active = false;
-      window.clearTimeout(timer);
-    };
-  }, [lookup]);
-
-  const result = search?.keyword === lookup ? search : undefined;
-  const local = localOnly ? [...members] : [...universe, ...members];
-  local.sort((a, b) => a.code.localeCompare(b.code));
-  // Keep the provider's ranking while retaining the names of saved selections.
-  const candidates = new Map(
-    [...(result?.rows ?? []), ...local].map((m) => [m.code, m]),
-  );
+  const lookup = selectedOnly ? "" : query.trim();
+  const result = useStockSearch(lookup);
   const selected = new Set(members.map((m) => m.code));
-  const canResolve = !localOnly && fullCode && !candidates.has(keyword);
-
-  async function resolve() {
-    if (!canResolve || busy) return;
-    setResolving(true);
-    setError("");
-    try {
-      const { code, name } = await invoke<Member>("resolve", { code: keyword });
-      if (!selected.has(code)) change([...members, { code, name }]);
-    } catch (e) {
-      setError(String(e));
-    } finally {
-      setResolving(false);
-    }
-  }
+  const candidates = lookup
+    ? result?.rows ?? []
+    : selectedOnly
+      ? members
+      : [
+          ...members,
+          ...Object.entries(listed)
+            .filter(([code]) => !selected.has(code))
+            .map(([code, name]) => ({ code, name })),
+        ];
 
   return (
     <FieldSet>
@@ -306,61 +283,46 @@ export function MemberFields({
         <Badge variant="secondary" aria-live="polite">
           已选 {members.length} 只
         </Badge>
-        {!monitored && (
-          <Label className="ml-auto">
-            <Checkbox
-              checked={selectedOnly}
-              disabled={busy || (!selectedOnly && !members.length)}
-              onCheckedChange={(checked) => {
-                setSelectedOnly(checked === true);
-                setQuery("");
-                setError("");
-              }}
-            />
-            仅看已选
-          </Label>
-        )}
+        <Label className="ml-auto">
+          <Checkbox
+            checked={selectedOnly}
+            disabled={busy || (!selectedOnly && !members.length)}
+            onCheckedChange={(checked) => {
+              setSelectedOnly(checked === true);
+              setQuery("");
+            }}
+          />
+          仅看已选
+        </Label>
       </FieldLegend>
       <Field data-invalid={invalid} data-disabled={busy}>
-        <Command label="搜索成分标的" className="rounded-lg border">
+        <Command label="搜索成分标的" shouldFilter={selectedOnly} className="rounded-lg border">
           <CommandInput
             disabled={busy}
             value={query}
             aria-invalid={invalid}
             aria-describedby={invalid ? id + "-error" : undefined}
-            onValueChange={(value) => {
-              setQuery(value);
-              setError("");
-            }}
+            onValueChange={setQuery}
             maxLength={40}
-            placeholder="按名称或六位代码搜索"
+            placeholder={selectedOnly ? "筛选已选标的" : "同花顺 · 搜索名称或代码"}
           />
           <CommandList className="h-[28vh] [@media(max-height:640px)]:h-32">
             <CommandEmpty>
               {selectedOnly && !members.length
                 ? "暂无已选标的"
                 : lookup && !result
-                  ? "正在联网搜索…"
-                  : result?.failed
-                    ? "联网搜索暂不可用，请稍后重试或输入六位代码"
-                    : "无匹配标的"}
+                  ? "正在搜索同花顺…"
+                  : result?.error || (lookup ? "同花顺未找到匹配的沪深股票或 ETF" : "无匹配标的")}
             </CommandEmpty>
             <CommandGroup>
-              {canResolve && (
-                <CommandItem value={keyword} disabled={busy} onSelect={resolve}>
-                  {pending === "resolve" ? <Spinner /> : <Plus />}
-                  联网解析并添加
-                  <CommandShortcut>{keyword}</CommandShortcut>
-                </CommandItem>
-              )}
-              {Array.from(candidates.values(), ({ code, name }) => {
+              {candidates.map(({ code, name }) => {
                 const checked = selected.has(code);
                 return (
                   <CommandItem
                     key={code}
                     value={code}
                     keywords={[code, name]}
-                    disabled={busy || monitored}
+                    disabled={busy}
                     aria-checked={checked}
                     onSelect={() =>
                       change(
@@ -382,7 +344,6 @@ export function MemberFields({
         {invalid && (
           <FieldError id={id + "-error"}>至少选择 1 只标的。</FieldError>
         )}
-        {error && <RequestError title="未能添加标的" error={error} />}
       </Field>
     </FieldSet>
   );

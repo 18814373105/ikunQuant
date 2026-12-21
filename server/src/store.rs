@@ -87,6 +87,9 @@ pub fn init(path: &Path) -> Result<()> {
             experiments::migrate_from_v3(&tx)?;
         }
     }
+    if (5..10).contains(&version) {
+        experiments::migrate_balance_rules(&tx, version)?;
+    }
     if version < 6 {
         rounds::migrate_v6(&tx)?;
     }
@@ -98,7 +101,12 @@ pub fn init(path: &Path) -> Result<()> {
     }
     if version < 9 {
         experiments::migrate_v9(&tx)?;
-        tx.pragma_update(None, "user_version", 9)?;
+    }
+    if (4..11).contains(&version) {
+        experiments::rebuild_comparisons(&tx, false)?;
+    }
+    if version < 11 {
+        tx.pragma_update(None, "user_version", 11)?;
     }
     tx.commit()?;
     Ok(())
@@ -194,13 +202,9 @@ pub fn delete_portfolio(c: &mut Connection, id: i64, revision: i64) -> Result<()
     tx.commit()?;
     Ok(())
 }
-// Legacy plain-symbol entries may contain additive forward adjustments.
+// Isolate raw prices and their events from adjusted and reconstructed histories.
 fn quote_key(s: &str) -> String {
-    if s.starts_with("raw:") || crate::market::is_index(s) {
-        s.to_owned()
-    } else {
-        format!("ratio:{s}")
-    }
+    format!("daily-v9:{s}")
 }
 
 pub fn cache(c: &Connection, s: &str) -> Result<Option<QuoteSet>> {
@@ -436,7 +440,7 @@ mod persistence_tests {
         let c = db(&path)?;
         assert_eq!(
             c.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))?,
-            9
+            11
         );
         assert_eq!(serde_json::to_value(list(&c)?)?, original);
         assert_eq!(
@@ -518,6 +522,16 @@ mod persistence_tests {
         std::fs::remove_file(path).unwrap();
     }
     #[test]
+    fn legacy_quotes_never_seed_raw_library() -> Result<()> {
+        let db = Connection::open_in_memory()?;
+        db.execute_batch("CREATE TABLE quotes(symbol TEXT PRIMARY KEY, body TEXT NOT NULL);
+            INSERT INTO quotes VALUES ('sh000001','legacy'),('ratio:sh600036','legacy'),('fuyao:raw:sh510300','legacy'),('fuyao:sh600036','legacy');")?;
+        for key in ["sh000001", "sh600036", "sh510300"] {
+            assert!(cache(&db, key)?.is_none());
+        }
+        Ok(())
+    }
+    #[test]
     fn dashboard_uses_five_market_sessions_and_the_active_monitor_round() {
         let path = std::env::temp_dir().join(format!("recent-signals-{}.db", std::process::id()));
         init(&path).unwrap();
@@ -539,7 +553,7 @@ mod persistence_tests {
             name: String::new(),
             source: "fixture".into(),
             actions: Default::default(),
-            latest_ex_date: None,
+
             invalid_days: vec![],
             from: days[0].into(),
             through: days[5].into(),

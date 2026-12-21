@@ -1,4 +1,4 @@
-use crate::balance::{Allocation, BalanceDraft, Mode};
+use crate::balance::{Allocation, BalanceDraft};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -19,9 +19,6 @@ pub enum Strategy {
     },
     Balance {
         allocations: BTreeMap<String, Allocation>,
-        mode: Mode,
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        fixed_capital: bool,
     },
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -89,18 +86,12 @@ impl From<&Portfolio> for ResearchDraft {
                 filters: *filters,
                 giveback: *giveback,
             }),
-            Strategy::Balance {
-                allocations,
-                mode,
-                fixed_capital,
-            } => Self::Balance(BalanceDraft {
+            Strategy::Balance { allocations } => Self::Balance(BalanceDraft {
                 name: p.name.clone(),
                 members,
                 capital: p.capital,
                 years: p.years,
                 allocations: allocations.clone(),
-                mode: *mode,
-                fixed_capital: *fixed_capital,
             }),
         }
     }
@@ -256,7 +247,7 @@ pub struct Report<T> {
     #[serde(flatten)]
     pub replay: Replay,
 }
-pub const EXPERIMENT_VERSION: u32 = 7;
+pub const EXPERIMENT_VERSION: u32 = 9;
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ResearchBasis {
     pub version: u32,
@@ -316,7 +307,6 @@ mod tests {
         assert!(matches!(previous.strategy, Strategy::Reversal { .. }));
         input["ended"] = json!(null);
         assert_eq!(serde_json::to_value(&previous).unwrap(), input);
-        input["mode"] = json!("half");
         input["allocations"] = json!({
             "600001":{"target":40.,"threshold":5.},
             "600002":{"target":50.,"threshold":3.}
@@ -327,15 +317,10 @@ mod tests {
         }
         let balance: Portfolio = serde_json::from_value(input.clone()).unwrap();
         balance.validate().unwrap();
-        assert!(matches!(
-            balance.strategy,
-            Strategy::Balance {
-                mode: Mode::Half,
-                ..
-            }
-        ));
+        assert!(matches!(balance.strategy, Strategy::Balance { .. }));
         assert_eq!(serde_json::to_value(&balance).unwrap(), input);
         let draft = serde_json::to_value(ResearchDraft::from(&balance)).unwrap();
+        assert!(draft.get("threshold_unit").is_none());
         assert_eq!(draft["allocations"], input["allocations"]);
         assert!(draft["members"][0].get("joined").is_none());
         assert!(draft.get("started").is_none());

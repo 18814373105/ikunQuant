@@ -45,11 +45,10 @@ export function validThreshold(value: number) {
   return value === 0 || validPercent(value);
 }
 
-export function allocationLabel({ target, threshold }: Allocation) {
+export function allocationLabel({ target, threshold }: Allocation, archivedRules?: string) {
   if (!target) return "待填写";
-  return threshold === 0
-    ? target + "% · 仅建仓"
-    : target + "% ± " + threshold + " 个百分点";
+  if (!threshold) return target + "% · 仅建仓";
+  return target + "% · " + (archivedRules ? "偏离值 " + threshold : "相对 ±" + threshold + "%");
 }
 
 export function allocationTotals(allocations: Targets) {
@@ -69,16 +68,16 @@ export function allocationTotals(allocations: Targets) {
   };
 }
 
-export function limits({ target, threshold }: Allocation, fixed = false) {
+// Two percentage inputs with two decimals give up to six decimals in points.
+export const precisePercent = (n: number) => Number(n.toFixed(6)) + "%";
+
+export function limits({ target, threshold }: Allocation) {
   if (!validPercent(target) || !validThreshold(threshold)) return "—";
   if (threshold === 0) return "仅建仓";
-  const low = Math.round((target - threshold) * 100) / 100;
-  const high = Math.round((target + threshold) * 100) / 100;
-  return (
-    [low >= 0 ? "≤ " + low + "%" : "", fixed || high <= 100 ? "≥ " + high + "%" : ""]
-      .filter(Boolean)
-      .join(" 或 ") || "无法触发"
-  );
+  const band = (target * threshold) / 100;
+  const low = Number((target - band).toFixed(6));
+  const high = Number((target + band).toFixed(6));
+  return "≤ " + low + "%" + (high <= 100 ? " 或 ≥ " + high + "%" : "");
 }
 
 // Use the same closing snapshot for every member, including orders filled on different days.

@@ -58,19 +58,20 @@ const metrics = [
   ["win_rate", "胜率"],
   ["fill_count", "成交次数"],
   ["closed", "已平仓"],
-  ["hold_return", "持有收益"],
 ] as const;
 const labels: Partial<Record<(typeof metrics)[number][0], string>> = {
   annual: "按首末估值日间隔的自然天数折算",
   win_rate: "盈利的已平仓交易 ÷ 全部已平仓交易",
   fill_count: "区间内每次买入、卖出各计一次",
-  hold_return: "首个可交易日按开盘价整手买入，持有至期末",
 };
 const columns: ColumnDef<PoolRow>[] = [
   {
     id: "stock",
     accessorFn: (r) => r.name + " " + r.code,
-    filterFn: "includesString",
+    filterFn: (row, column, value: string) => {
+      const stock = row.getValue<string>(column).toLowerCase();
+      return value.toLowerCase().split(/\s+/).every((term) => stock.includes(term));
+    },
   },
   ...metrics.map(([key]) => ({
     id: key,
@@ -137,7 +138,7 @@ export function StockTable({
           <EmptyMedia variant="icon">
             <Search />
           </EmptyMedia>
-          <EmptyTitle>没有匹配的标的</EmptyTitle>
+          <EmptyTitle>当前列表无匹配标的</EmptyTitle>
         </EmptyHeader>
       </Empty>
     );
@@ -267,10 +268,7 @@ export function StockTable({
                   <>
                     {metrics.map(([key]) => {
                       const v = summary[key];
-                      const ratio =
-                        key === "total" ||
-                        key === "annual" ||
-                        key === "hold_return";
+                      const ratio = key === "total" || key === "annual";
                       return (
                         <TableCell
                           key={key}

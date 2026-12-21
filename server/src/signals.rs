@@ -98,26 +98,20 @@ impl StrategySignal {
                 .iter()
                 .filter(|o| o.triggered)
                 .map(|o| {
+                    let (side, limit) = if o.before > o.target {
+                        ("上限", o.target + o.threshold)
+                    } else {
+                        ("下限", o.target - o.threshold)
+                    };
+                    let limit = (limit * 1e6).round() / 1e6;
                     format!(
-                        "{} 当前 {:.2}%，目标 {:.2}%，达到 {:.2} 个百分点的偏离阈值",
-                        o.code, o.before, o.target, o.threshold
+                        "{} 当前 {:.2}%，目标 {:.2}%，触及{side} {limit}%",
+                        o.code, o.before, o.target
                     )
                 })
                 .collect::<Vec<_>>()
                 .join("；")
         };
-        if matches!(
-            p.strategy,
-            crate::model::Strategy::Balance {
-                fixed_capital: true,
-                ..
-            }
-        ) {
-            signal.reason = format!(
-                "按固定初始本金 {:.2} 元计算仓位，{}",
-                p.capital, signal.reason
-            );
-        }
         if plan.status == Status::Pending && signal.fills.is_empty() {
             signal.reason.push_str("，等待下一次可成交的开盘");
         } else if !reasons.is_empty() {

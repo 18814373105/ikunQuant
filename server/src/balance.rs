@@ -3,16 +3,9 @@ use crate::{
     execution::{self, Actions as Distributions},
     model::*,
 };
-use anyhow::{ensure, Result};
+use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
-
-#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "lowercase")]
-pub enum Mode {
-    Full,
-    Half,
-}
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -30,21 +23,18 @@ pub struct BalanceDraft {
     pub years: u32,
     pub members: Vec<DraftMember>,
     pub allocations: BTreeMap<String, Allocation>,
-    pub mode: Mode,
-    // Omit the default so historical experiment keys remain valid.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub fixed_capital: bool,
+}
+
+impl Allocation {
+    fn distance(&self) -> f64 {
+        self.target * self.threshold / 100.
+    }
+    fn crossed(&self, weight: f64) -> bool {
+        self.threshold > 0. && (weight - self.target).abs() + WEIGHT_EPS >= self.distance()
+    }
 }
 
 impl BalanceDraft {
-    fn weight_base(&self, value: f64) -> f64 {
-        if self.fixed_capital {
-            self.capital
-        } else {
-            value
-        }
-    }
-
     pub fn validate(&self) -> Result<()> {
         ensure!(
             !self.name.trim().is_empty() && self.name.chars().count() <= 40,
@@ -135,16 +125,16 @@ pub struct Plan {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct BalanceResult {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub archived_rules: Option<String>,
     #[serde(default)]
     pub shares: BTreeMap<String, u64>,
     pub plans: Vec<Plan>,
     pub weights: Vec<BTreeMap<String, f64>>,
-    pub hold: Vec<Point>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub dividends: BTreeMap<String, f64>,
 }
 
-#[derive(Clone)]
 struct Account {
     ledger: crate::dividends::Ledger,
     cash: f64,
@@ -154,6 +144,73 @@ struct Account {
 // Percentages are compared before display rounding. Allow only arithmetic noise
 // at an exact threshold (e.g. a computed 14.999999999999998%).
 const WEIGHT_EPS: f64 = 100. * 16. * f64::EPSILON;
+
+// Joint first open: round to the nearest lot, then trim the least costly
+// deviations until commissions, slippage and the requested cash all fit.
+fn initial_lots(
+    plan: &Plan,
+    opens: &BTreeMap<&str, execution::Opening>,
+    date: &str,
+) -> Result<Vec<u64>> {
+    let cost = |o: &Order, qty: u64| {
+        let open = opens[o.code.as_str()];
+        let gross = open.price * qty as f64;
+        if open.charge {
+            gross + execution::costs(&o.code, date, false, gross)
+        } else {
+            gross
+        }
+    };
+    let budget = plan
+        .orders
+        .iter()
+        .map(|o| o.amount)
+        .sum::<f64>()
+        .min(plan.cash_before);
+    let mut qty = Vec::with_capacity(plan.orders.len());
+    let mut spent = 0.;
+    for order in &plan.orders {
+        let open = opens[order.code.as_str()];
+        let lot = open.price * engine::LOT as f64;
+        let lower = engine::round_lot(order.amount, open.price);
+        let nearest = if order.amount - lower as f64 * open.price > lot / 2. {
+            lower.checked_add(engine::LOT).context("建仓份额超出范围")?
+        } else {
+            lower
+        };
+        let n = nearest.min(open.buy_limit);
+        spent += cost(order, n);
+        qty.push(n);
+    }
+    while spent > budget + 16. * f64::EPSILON * plan.value {
+        let shortfall = spent - budget;
+        let (i, _, saved) = plan
+            .orders
+            .iter()
+            .enumerate()
+            .filter_map(|(i, o)| {
+                let n = qty[i];
+                if n < engine::LOT {
+                    return None;
+                }
+                let price = opens[o.code.as_str()].price;
+                let lot = price * engine::LOT as f64;
+                let miss = o.amount - n as f64 * price;
+                let saved = cost(o, n) - cost(o, n - engine::LOT);
+                // Increase in squared tracking error per yuan needed, with stable ties.
+                let penalty = lot * (2. * miss + lot) / saved.min(shortfall);
+                Some((i, penalty, saved))
+            })
+            .min_by(|a, b| {
+                a.1.total_cmp(&b.1)
+                    .then_with(|| plan.orders[a.0].code.cmp(&plan.orders[b.0].code))
+            })
+            .context("无法在建仓预算内分配整手")?;
+        qty[i] -= engine::LOT;
+        spent -= saved;
+    }
+    Ok(qty)
+}
 
 impl Account {
     fn distribute(
@@ -192,17 +249,16 @@ impl Account {
             .map(|m| {
                 let a = &p.allocations[&m.code];
                 let before = weights[&m.code];
-                let after = match kind {
-                    PlanKind::Initial => a.target,
-                    PlanKind::Rebalance if a.threshold == 0. => before,
-                    PlanKind::Rebalance if p.mode == Mode::Half => (before + a.target) / 2.,
-                    PlanKind::Rebalance => a.target,
+                let after = if kind == PlanKind::Rebalance && a.threshold == 0. {
+                    before
+                } else {
+                    a.target
                 };
-                let triggered = kind == PlanKind::Rebalance && crossed(before, a);
+                let triggered = kind == PlanKind::Rebalance && a.crossed(before);
                 let amount = if (after - before).abs() <= WEIGHT_EPS {
                     0.
                 } else {
-                    (after - before) * (p.weight_base(value) / 100.)
+                    (after - before) * (value / 100.)
                 };
                 let (status, reason) = if kind == PlanKind::Rebalance && a.threshold == 0. {
                     (Status::Unchanged, "仅建仓")
@@ -216,7 +272,8 @@ impl Account {
                     before,
                     target: a.target,
                     after,
-                    threshold: a.threshold,
+                    // Orders freeze the actual distance in percentage points.
+                    threshold: a.distance(),
                     triggered,
                     amount,
                     status,
@@ -247,6 +304,9 @@ impl Account {
         date: &str,
         opens: &BTreeMap<&str, execution::Opening>,
     ) -> Result<()> {
+        let initial = (plan.kind == PlanKind::Initial)
+            .then(|| initial_lots(plan, opens, date))
+            .transpose()?;
         // Only completed sales release cash. Pending buys share today's budget
         // proportionally, including an allocation for any temporarily suspended buy.
         for sell in [true, false] {
@@ -262,7 +322,7 @@ impl Account {
                     scale = self.cash / demand;
                 }
             }
-            for order in &mut plan.orders {
+            for (i, order) in plan.orders.iter_mut().enumerate() {
                 if order.status != Status::Pending || (order.amount < 0.) != sell {
                     continue;
                 }
@@ -285,7 +345,9 @@ impl Account {
                 let requested = engine::round_lot(amount + tol, price);
                 let shares = self.shares.get_mut(&order.code).unwrap();
                 order.shares_before = *shares;
-                let qty = if sell {
+                let qty = if let Some(lots) = &initial {
+                    lots[i]
+                } else if sell {
                     requested.min(*shares)
                 } else if open.charge {
                     execution::affordable(&order.code, date, price, (amount * scale).min(self.cash))
@@ -294,7 +356,13 @@ impl Account {
                 } else {
                     engine::round_lot((amount * scale).min(self.cash) + tol, price).min(requested)
                 };
-                let (status, reason) = if requested == 0 {
+                let (status, reason) = if initial.is_some() && qty == 0 {
+                    (Status::Skipped, "整手建仓后偏差更大或超出组合预算")
+                } else if initial.is_some() && qty < requested && qty == open.buy_limit {
+                    (Status::Partial, "按前一交易日成交量限制买入")
+                } else if initial.is_some() {
+                    (Status::Filled, "按组合预算和目标仓位整手建仓")
+                } else if requested == 0 {
                     (Status::Skipped, "理论金额不足一手")
                 } else if qty == 0 {
                     (
@@ -366,10 +434,6 @@ impl Account {
     }
 }
 
-fn crossed(weight: f64, a: &Allocation) -> bool {
-    a.threshold > 0. && (weight - a.target).abs() + WEIGHT_EPS >= a.threshold
-}
-
 pub fn replay(
     p: &BalanceDraft,
     bars: History,
@@ -384,14 +448,12 @@ pub fn replay(
         cash: p.capital,
         shares: p.members.iter().map(|m| (m.code.clone(), 0)).collect(),
     };
-    let mut passive = account.clone();
     let mut dividends: BTreeMap<_, _> = distributions
         .keys()
         .map(|code| (code.clone(), 0.))
         .collect();
     let mut marks: BTreeMap<_, _> = p.members.iter().map(|m| (m.code.as_str(), 0.)).collect();
     let mut plans = Vec::new();
-    let mut hold = Vec::new();
     let mut weights = Vec::new();
     let mut equity = Vec::new();
     let mut missing = Vec::new();
@@ -399,7 +461,6 @@ pub fn replay(
     for session in index.iter().filter(|bar| bar.date.as_str() >= begin) {
         let date = session.date.as_str();
         account.cash += account.ledger.settle(date, false);
-        passive.cash += passive.ledger.settle(date, false);
         let mut opens = BTreeMap::new();
         let mut closes = BTreeMap::new();
         for m in &p.members {
@@ -411,7 +472,6 @@ pub fn replay(
                 {
                     *dividends.get_mut(&m.code).unwrap() +=
                         account.distribute(&m.code, date, event)?;
-                    passive.distribute(&m.code, date, event)?;
                     let mark = marks.get_mut(m.code.as_str()).unwrap();
                     *mark = (*mark - event.cash) / (1. + event.bonus);
                 }
@@ -445,9 +505,6 @@ pub fn replay(
             .filter(|plan| plan.status == Status::Pending)
         {
             account.execute(plan, date, &opens)?;
-            if initial {
-                passive.clone_from(&account);
-            }
         }
 
         // Open fills never see the close. On a missing session carry the last mark
@@ -455,22 +512,18 @@ pub fn replay(
         let complete = closes.len() == p.members.len();
         marks.extend(closes);
         account.cash += account.ledger.settle(date, true);
-        passive.cash += passive.ledger.settle(date, true);
         let point = account.point(date, &marks);
         ensure!(point.value.is_finite() && point.value > 0., "组合估值无效");
-        let weights_at = |base: f64| -> BTreeMap<_, _> {
-            account
-                .shares
-                .iter()
-                .map(|(code, &qty)| {
-                    (
-                        code.clone(),
-                        marks[code.as_str()] * qty as f64 * 100. / base,
-                    )
-                })
-                .collect()
-        };
-        let today = weights_at(p.weight_base(point.value));
+        let today: BTreeMap<_, _> = account
+            .shares
+            .iter()
+            .map(|(code, &qty)| {
+                (
+                    code.clone(),
+                    marks[code.as_str()] * qty as f64 * 100. / point.value,
+                )
+            })
+            .collect();
         if !complete {
             missing.push(date);
         } else if plans
@@ -478,17 +531,11 @@ pub fn replay(
             .is_some_and(|plan| plan.status != Status::Pending)
             && today
                 .iter()
-                .any(|(code, &w)| crossed(w, &p.allocations[code]))
+                .any(|(code, &w)| p.allocations[code].crossed(w))
         {
             plans.push(account.plan(p, PlanKind::Rebalance, date, point.value, &today));
         }
-        hold.push(passive.point(date, &marks));
-        // Reports and contribution accounting always use actual portfolio weights.
-        weights.push(if p.fixed_capital {
-            weights_at(point.value)
-        } else {
-            today
-        });
+        weights.push(today);
         equity.push(point);
     }
     let mut notes = Vec::new();
@@ -497,7 +544,6 @@ pub fn replay(
         // a cash snapshot, but cannot supply an opening price or an order.
         if let Some(last) = index.last().filter(|_| equity.is_empty()) {
             let cash = account.point(&last.date, &marks);
-            hold.push(cash.clone());
             equity.push(cash);
             weights.push(zero_weights());
         }
@@ -518,10 +564,10 @@ pub fn replay(
         checked: now().to_rfc3339(),
         basis: None,
         balance: Some(BalanceResult {
+            archived_rules: None,
             shares: account.shares,
             plans,
             weights,
-            hold,
             dividends,
         }),
         bars,
@@ -546,8 +592,6 @@ mod tests {
             name: "动态平衡".into(),
             capital,
             years: 1,
-            mode: Mode::Full,
-            fixed_capital: false,
             members: vec![],
             allocations: BTreeMap::new(),
         };
@@ -649,73 +693,62 @@ mod tests {
         near(r.equity[0].cash, 8.);
         near(r.equity[1].cash, 8.);
         near(r.equity[1].receivable, 1000.);
-        near(b.hold[1].receivable, 1000.);
         near(r.equity[2].cash, 1008.);
         near(r.equity[2].receivable, 0.);
-        near(b.hold[2].dividends_paid, 1000.);
+        near(r.equity[2].dividends_paid, 1000.);
         near(b.weights[2][CODES[0]], 9000. * 100. / 20008.);
-        for day in r.equity.iter().chain(&b.hold) {
+        for day in &r.equity {
             near(day.value, p.capital - 12.);
         }
         Ok(())
     }
 
-    // Independently reconstruct cash and holdings from the final fill ledger,
-    // including the passive account which must never use a rebalance fill.
+    // Independently reconstruct cash and holdings from the final fill ledger.
     fn check_ledger(r: &Replay, capital: f64) {
         let b = r.balance.as_ref().unwrap();
         assert_eq!(b.weights.len(), r.equity.len());
-        assert_eq!(b.hold.len(), r.equity.len());
-        for (hold, points) in [(false, &r.equity), (true, &b.hold)] {
-            let mut cash = capital;
-            let mut shares = BTreeMap::<&str, u64>::new();
-            for (i, point) in points.iter().enumerate() {
-                assert_eq!(point.date, r.equity[i].date);
-                for plan in &b.plans {
-                    if hold && plan.kind != PlanKind::Initial {
+        let mut cash = capital;
+        let mut shares = BTreeMap::<&str, u64>::new();
+        for (i, point) in r.equity.iter().enumerate() {
+            for plan in &b.plans {
+                for o in &plan.orders {
+                    if o.day.as_ref() != Some(&point.date) {
                         continue;
                     }
-                    for o in &plan.orders {
-                        if o.day.as_ref() != Some(&point.date) {
-                            continue;
-                        }
-                        assert_eq!(o.qty % 100, 0);
-                        let qty = shares.entry(&o.code).or_default();
-                        assert_eq!(*qty, o.shares_before);
-                        let cost = o.price.unwrap() * o.qty as f64;
-                        if o.amount < 0. {
-                            *qty -= o.qty;
-                            cash += cost;
-                        } else {
-                            *qty += o.qty;
-                            cash -= cost;
-                        }
-                        assert_eq!(*qty, o.shares_after);
+                    assert_eq!(o.qty % 100, 0);
+                    let qty = shares.entry(&o.code).or_default();
+                    assert_eq!(*qty, o.shares_before);
+                    let cost = o.price.unwrap() * o.qty as f64;
+                    if o.amount < 0. {
+                        *qty -= o.qty;
+                        cash += cost;
+                    } else {
+                        *qty += o.qty;
+                        cash -= cost;
                     }
+                    assert_eq!(*qty, o.shares_after);
                 }
-                assert!(point.cash >= 0.);
-                near(point.cash, cash);
-                let mut value = cash;
-                let mut held = vec![];
-                for (code, bars) in &r.bars {
-                    let qty = shares.get(code.as_str()).copied().unwrap_or(0);
-                    let price = bars
-                        .iter()
-                        .rev()
-                        .find(|bar| bar.date <= point.date && bar.volume > 0.)
-                        .map_or(0., |bar| bar.close);
-                    let worth = price * qty as f64;
-                    if qty > 0 {
-                        held.push(code.clone());
-                    }
-                    value += worth;
-                    if !hold {
-                        near(b.weights[i][code], worth * 100. / point.value);
-                    }
-                }
-                assert_eq!(held, point.held);
-                near(point.value, value);
             }
+            assert!(point.cash >= 0.);
+            near(point.cash, cash);
+            let mut value = cash;
+            let mut held = vec![];
+            for (code, bars) in &r.bars {
+                let qty = shares.get(code.as_str()).copied().unwrap_or(0);
+                let price = bars
+                    .iter()
+                    .rev()
+                    .find(|bar| bar.date <= point.date && bar.volume > 0.)
+                    .map_or(0., |bar| bar.close);
+                let worth = price * qty as f64;
+                if qty > 0 {
+                    held.push(code.clone());
+                }
+                value += worth;
+                near(b.weights[i][code], worth * 100. / point.value);
+            }
+            assert_eq!(held, point.held);
+            near(point.value, value);
         }
     }
 
@@ -725,7 +758,12 @@ mod tests {
         p.members.reverse();
         p.validate().unwrap();
         let mut raw = serde_json::to_value(&p).unwrap();
-        assert_eq!(raw["mode"], "full");
+        for key in ["mode", "fixed_capital", "threshold_unit"] {
+            assert!(raw.get(key).is_none());
+            let mut obsolete = raw.clone();
+            obsolete[key] = json!(true);
+            assert!(serde_json::from_value::<BalanceDraft>(obsolete).is_err());
+        }
         raw["cap"] = json!(1000);
         assert!(serde_json::from_value::<BalanceDraft>(raw).is_err());
         let mut raw = serde_json::to_value(&p).unwrap();
@@ -753,47 +791,31 @@ mod tests {
     }
 
     #[test]
-    fn fixed_capital_freezes_targets_but_not_actual_equity_or_weights() {
-        let mut p = draft(200_000., &[25., 25.]);
+    fn rebalance_uses_current_equity_including_cash() {
+        let p = draft(200_000., &[25., 25.]);
         let days = [[(10., 18.), (10., 10.)], [(20., 20.), (10., 10.)]];
         let variable = run(&p, &days, 0).unwrap().balance.unwrap();
         let order = &variable.plans[1].orders[0];
         near(order.before, 37.5);
         near(order.amount, -30_000.);
         near(variable.plans[1].orders[1].amount, 10_000.);
-        p.fixed_capital = true;
-        let r = run(&p, &days, 0).unwrap();
-        let b = r.balance.unwrap();
-        near(b.plans[1].value, 240_000.);
-        near(b.weights[0][CODES[0]], 37.5);
-        near(b.plans[1].orders[0].before, 45.);
-        near(b.plans[1].orders[0].amount, -40_000.);
-        near(b.plans[1].orders[1].amount, 0.);
-        near(r.equity[1].cash, 140_000.);
-        p.mode = Mode::Half;
-        let half = run(&p, &days, 0).unwrap().balance.unwrap();
-        near(half.plans[1].orders[0].amount, -20_000.);
+        near(variable.plans[1].value, 240_000.);
+        near(variable.weights[0][CODES[0]], 37.5);
     }
 
     #[test]
-    fn fixed_capital_changes_triggers_without_borrowing() {
-        let mut p = draft(100_000., &[50., 50.]);
+    fn same_proportional_loss_does_not_trigger() {
+        let p = draft(100_000., &[50., 50.]);
         let days = [[(10., 8.); 2], [(8., 8.); 2]];
         assert_eq!(run(&p, &days, 0).unwrap().balance.unwrap().plans.len(), 1);
-        p.fixed_capital = true;
-        let r = run(&p, &days, 0).unwrap();
-        let b = r.balance.unwrap();
-        assert!(b.plans[1]
-            .orders
-            .iter()
-            .all(|o| o.triggered && o.qty == 0 && o.status == Status::Skipped));
-        near(r.equity[1].cash, 0.);
-        near(r.equity[1].value, 80_000.);
     }
 
     #[test]
-    fn five_assets_full_and_half_freeze_amounts_before_a_gap() {
+    fn five_assets_freeze_full_rebalance_amounts_before_a_gap() {
         let mut p = draft(120_000., &[30., 25., 20., 15., 10.]);
+        for a in p.allocations.values_mut() {
+            a.threshold = 15.;
+        }
         let days = [
             [(30., 28.), (25., 24.), (20., 19.), (15., 14.), (10., 15.)],
             [(6., 12.), (6., 6.), (6., 6.), (6., 6.), (12., 12.)],
@@ -839,13 +861,6 @@ mod tests {
             assert_eq!(executed.day.as_ref(), Some(&date(1)));
         }
         assert_eq!(r.equity[1].value, 52_800.);
-        assert_eq!(b.hold[1].value, 50_400.);
-        p.mode = Mode::Half;
-        let b = run(&p, &days, 0).unwrap().balance.unwrap();
-        assert_eq!(b.plans[0].orders[4].after, 10.);
-        assert_eq!(b.plans[1].orders[4].after, 12.5);
-        assert_eq!(b.plans[1].orders[4].amount, -3000.);
-        assert_eq!(b.plans[1].orders[0].amount, 1200.);
     }
 
     #[test]
@@ -857,36 +872,133 @@ mod tests {
             [(12.5, 20.), (10., 10.)],
             [(20., 20.), (10., 10.)],
         ];
-        for mode in [Mode::Full, Mode::Half] {
-            p.mode = mode;
-            let r = run(&p, &days, 0).unwrap();
-            let plans = &r.balance.as_ref().unwrap().plans;
-            assert_eq!(plans[0].orders[0].qty, 4000);
-            // First close: only the frozen member drifted by over 5 points.
-            assert_eq!(plans[1].date, date(1));
-            let held = &plans[1].orders[0];
-            assert!(!held.triggered);
-            assert_eq!(held.status, Status::Unchanged);
-            near(held.after, held.before);
-            assert_eq!((held.amount, held.qty, held.shares_after), (0., 0, 4000));
-            let active = &plans[1].orders[1];
-            assert!(active.triggered && active.qty > 0);
-            assert_eq!(plans[1].status, Status::Filled);
-        }
+        p.allocations.get_mut(CODES[1]).unwrap().threshold = 15.;
+        let r = run(&p, &days, 0).unwrap();
+        let plans = &r.balance.as_ref().unwrap().plans;
+        assert_eq!(plans[0].orders[0].qty, 4000);
+        // Only the frozen member is outside its band at the first close.
+        assert_eq!(plans[1].date, date(1));
+        let held = &plans[1].orders[0];
+        assert!(!held.triggered);
+        assert_eq!(held.status, Status::Unchanged);
+        near(held.after, held.before);
+        assert_eq!((held.amount, held.qty, held.shares_after), (0., 0, 4000));
+        let active = &plans[1].orders[1];
+        assert!(active.triggered && active.qty > 0);
+        assert_eq!(plans[1].status, Status::Filled);
         p.allocations.get_mut(CODES[1]).unwrap().threshold = 0.;
         let r = run(&p, &days, 0).unwrap();
         let b = r.balance.unwrap();
         assert_eq!(b.plans.len(), 1);
-        assert_eq!(
-            serde_json::to_value(b.hold).unwrap(),
-            serde_json::to_value(r.equity).unwrap()
-        );
+        assert!(r.equity.windows(2).all(|pair| pair[0].cash == pair[1].cash));
     }
     #[test]
+    fn relative_bands_are_inclusive_and_zero_disables_trading() {
+        let gold = Allocation {
+            target: 15.,
+            threshold: 15.,
+        };
+        for w in [12.75, 17.25] {
+            assert!(gold.crossed(w));
+        }
+        for w in [12.751, 15., 17.249] {
+            assert!(!gold.crossed(w));
+        }
+        assert!(!Allocation {
+            target: 15.,
+            threshold: 0.
+        }
+        .crossed(30.));
+        near(gold.distance(), 2.25);
+    }
+
+    #[test]
+    fn joint_lots_preserve_the_cash_target_with_costs_and_no_order_bias() -> Result<()> {
+        let mut p = draft(150_000., &[25., 20., 10., 15., 20.]);
+        let prices = [
+            119.16885809659662,
+            107.17169394259538,
+            0.7150450089602792,
+            3.891,
+            3.692255954944194,
+        ];
+        let opens: BTreeMap<_, _> = CODES
+            .into_iter()
+            .zip(prices)
+            .map(|(code, price)| {
+                (
+                    code,
+                    execution::Opening {
+                        price,
+                        buy_limit: u64::MAX,
+                        sell_blocked: false,
+                        charge: true,
+                    },
+                )
+            })
+            .collect();
+        for _ in 0..2 {
+            let mut acct = Account {
+                cash: p.capital,
+                shares: CODES.map(|c| (c.into(), 0)).into(),
+                ledger: Default::default(),
+            };
+            let mut plan = acct.plan(
+                &p,
+                PlanKind::Initial,
+                "2020-06-05",
+                p.capital,
+                &CODES.map(|c| (c.into(), 0.)).into(),
+            );
+            acct.execute(&mut plan, "2020-06-05", &opens)?;
+            assert_eq!(CODES.map(|c| acct.shares[c]), [300, 300, 20800, 5700, 8100]);
+            near(acct.cash, 15057.98496682);
+            near(plan.orders.iter().map(|o| o.costs).sum(), 80.94);
+            assert!(acct.cash >= 15000.);
+            p.members.reverse();
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn joint_budget_does_not_reassign_blocked_funds_or_exceed_volume_limits() -> Result<()> {
+        let p = draft(100_000., &[40., 40., 10.]);
+        let account = Account {
+            shares: CODES.map(|c| (c.into(), 0)).into(),
+            cash: p.capital,
+            ledger: Default::default(),
+        };
+        let plan = account.plan(
+            &p,
+            PlanKind::Initial,
+            &date(0),
+            p.capital,
+            &CODES.map(|c| (c.into(), 0.)).into(),
+        );
+        let opens = CODES
+            .into_iter()
+            .zip([0, 900, 5000])
+            .map(|(code, buy_limit)| {
+                (
+                    code,
+                    execution::Opening {
+                        price: 10.,
+                        buy_limit,
+                        sell_blocked: false,
+                        charge: true,
+                    },
+                )
+            })
+            .collect();
+        assert_eq!(initial_lots(&plan, &opens, &date(0))?, [0, 900, 1000]);
+        Ok(())
+    }
+
+    #[test]
     fn inclusive_boundaries_and_simultaneous_triggers() {
-        let mut p = draft(100_000., &[10., 90.]);
-        for (w, count) in [(14.99, 1), (15., 2), (5., 2), (5.01, 1)] {
-            let b = run(&p, &[[(10., w), (90., 100. - w)]], 0)
+        let mut p = draft(100_000., &[50., 50.]);
+        for (w, count) in [(52.49, 1), (52.5, 2), (47.5, 2), (47.51, 1)] {
+            let b = run(&p, &[[(50., w), (50., 100. - w)]], 0)
                 .unwrap()
                 .balance
                 .unwrap();
@@ -896,7 +1008,7 @@ mod tests {
             }
         }
         p.allocations.get_mut(CODES[1]).unwrap().threshold = 6.;
-        let b = run(&p, &[[(10., 15.), (90., 85.)]], 0)
+        let b = run(&p, &[[(50., 52.5), (50., 47.5)]], 0)
             .unwrap()
             .balance
             .unwrap();
@@ -905,7 +1017,7 @@ mod tests {
     }
 
     #[test]
-    fn first_joint_open_reserves_cash_and_rounds_down_without_warmup_trades() {
+    fn first_joint_open_reserves_cash_and_uses_whole_lots_without_warmup_trades() {
         let p = draft(10_000., &[40., 25.]);
         let days = [
             [(5., 100.), (10., 1.)],
@@ -918,14 +1030,14 @@ mod tests {
         let b = r.balance.unwrap();
         assert_eq!(r.equity[0].date, date(1));
         assert_eq!(r.equity[0].cash, 10_000.);
-        assert_eq!(b.hold[1].cash, 10_000.);
+        assert_eq!(r.equity[1].cash, 10_000.);
         assert_eq!(b.plans[0].date, date(3));
         assert_eq!(b.plans[0].cash_after, 4_000.);
         assert_eq!(b.weights[2][CODES[0]], 40.);
         assert_eq!(b.weights[2][CODES[1]], 20.);
-        assert_eq!(b.hold[2].cash, 4_000.);
+        assert_eq!(r.equity[2].cash, 4_000.);
         let small = draft(1_000., &[50., 50.]);
-        let skipped = run(&small, &[[(6., 6.); 2]], 0).unwrap().balance.unwrap();
+        let skipped = run(&small, &[[(11., 11.); 2]], 0).unwrap().balance.unwrap();
         assert_eq!(skipped.plans[0].status, Status::Skipped);
         assert_eq!(skipped.plans[0].cash_after, 1_000.);
     }

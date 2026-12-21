@@ -1,14 +1,6 @@
 import { useEffect, useState } from "react";
 import { EXPERIMENT_VERSION } from "./experimentMetrics";
-import { ArrowRight, ChevronRight, History, Info } from "lucide-react";
-import {
-  Popover,
-  PopoverContent,
-  PopoverTrigger,
-  PopoverHeader,
-  PopoverTitle,
-  PopoverDescription,
-} from "@/components/ui/popover";
+import { ArrowRight, ChevronRight, History } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -36,7 +28,6 @@ import { roundTime } from "./monitorSignals";
 import { RequestError } from "./RequestError";
 import { ReversalReport } from "./Research";
 import { MemberHistory } from "./StockHistory";
-import { signed } from "./Sheets";
 import { filterNames, money } from "./types";
 import type {
   Stock,
@@ -164,7 +155,7 @@ export function StockDetails({
             </Badge>
           </SheetTitle>
           <SheetDescription className={ready ? undefined : "sr-only"}>
-            {ready ? ruleLabel(batch) : "等比前复权日线"}
+            {ready ? ruleLabel(batch) : "未复权日线"}
           </SheetDescription>
         </SheetHeader>
         <ScrollArea className="min-h-0 flex-1 px-6 [&_[data-slot=scroll-area-viewport]>div]:!block">
@@ -233,29 +224,10 @@ function Result({
     return (
       <Skeleton className="h-80" role="status" aria-label="正在读取单只回测" />
     );
-  const { report, hold } = result;
+  const { report } = result;
   return (
     <div className="flex min-w-0 flex-col gap-4 pb-4">
       <div className="flex flex-wrap gap-2">
-        <Popover>
-          <PopoverTrigger asChild>
-            <Button size="xs" variant="outline">
-              持有收益 {signed(summary.hold_return * 100)}%
-              <Info data-icon="inline-end" />
-            </Button>
-          </PopoverTrigger>
-          <PopoverContent align="start">
-            <PopoverHeader>
-              <PopoverTitle>买入并持有</PopoverTitle>
-              <PopoverDescription>
-                首个可买开盘按整手买入，余款留作现金，不设单只资金上限。
-                {report.basis.version >= 6
-                  ? `按${report.basis.version >= 7 ? "等比" : ""}前复权价格计算，计入交易成本和成交量限制。`
-                  : report.basis.version >= 3 && "计入交易成本、分红送转和成交量限制。"}
-              </PopoverDescription>
-            </PopoverHeader>
-          </PopoverContent>
-        </Popover>
         {summary.insufficient_lot && (
           <Badge variant="warning">买入时可用现金或单只上限不足一手（含费用）</Badge>
         )}
@@ -276,7 +248,7 @@ function Result({
         r={report}
         version={report.basis.version}
         seriesName={member.name}
-        buyAndHold={hold}
+        standalone
       />
     </div>
   );

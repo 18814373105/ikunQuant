@@ -5,7 +5,7 @@ use crate::{
     store,
 };
 use anyhow::{ensure, Context, Result};
-use chrono::{Days, Months, NaiveDate, Timelike};
+use chrono::{Datelike, Days, Months, NaiveDate, Timelike};
 use reqwest::blocking::Client;
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
@@ -16,7 +16,7 @@ use std::{
 };
 
 mod stock;
-pub use stock::{buy_and_hold, reversal_hold, run_member, summarize, StockSummary};
+pub use stock::{run_member, summarize, StockSummary};
 
 const WARMUP: Days = Days::new(150);
 
@@ -41,181 +41,140 @@ fn obtain(
     end: NaiveDate,
     purpose: QuoteUse<'_>,
     fetch: market::Fetch,
-) -> Result<(QuoteSet, Option<String>)> {
-    let raw = s != "sh000001" && matches!(purpose, QuoteUse::Monitor { .. });
-    let key = if raw {
-        format!("raw:{s}")
-    } else {
-        s.to_owned()
+) -> Result<QuoteSet> {
+    // Serialize cold downloads of the same symbol across portfolio and batch workers.
+    static LOCKS: Mutex<BTreeMap<String, Arc<Mutex<()>>>> = Mutex::new(BTreeMap::new());
+    let lock = LOCKS.lock().unwrap().entry(s.into()).or_default().clone();
+    let _guard = lock.lock().map_err(|_| anyhow::anyhow!("行情更新锁异常"))?;
+    let old = store::cache(c, s)?;
+    let first_day = start.to_string();
+    let through = end.to_string();
+    let usable = |q: &QuoteSet| match purpose {
+        QuoteUse::Backtest { since } => q.bars.iter().any(|bar| {
+            bar.date.as_str() >= since && bar.date <= through && bar.volume > 0. && bar.open > 0.
+        }),
+        _ => true,
     };
-    let through_day = end.to_string();
-    // A later ex-date must not rebase a historical batch or retry.
-    let old = store::cache(c, &key)?
-        .filter(|q| q.latest_ex_date.as_ref().is_none_or(|d| d <= &through_day));
-    let mut cache = old.as_ref();
-    let research = matches!(purpose, QuoteUse::Research | QuoteUse::Backtest { .. });
-    let since = match purpose {
-        QuoteUse::Backtest { since } => Some(since),
-        _ => None,
-    };
-    let usable = |q: &QuoteSet| {
-        since.is_none_or(|since| {
-            q.bars.iter().any(|bar| {
-                bar.date.as_str() >= since
-                    && bar.date <= through_day
-                    && bar.volume > 0.
-                    && bar.open > 0.
-            })
-        })
-    };
-    let mut from = start;
-    let mut through = end;
-    if let Some(q) = old.as_ref().filter(|_| research) {
-        // A short replay must not shrink the shared cache on a source or adjustment change.
-        // Historic full-window caches may start in 1990. Never widen a new request past ten years.
-        from = start
-            .min(q.from.parse()?)
-            .max(end - Months::new(120) - WARMUP);
-        through = end.max(q.through.parse()?);
-        if !usable(q) {
-            if q.from <= start.to_string()
-                && q.bars.last().is_some_and(|b| b.date >= through_day)
-                && q.bars.iter().any(|b| b.volume > 0.)
-            {
-                anyhow::bail!("{s} 在回测区间内没有可成交日线");
-            }
-            // Do not let a cached placeholder series short-circuit a retry
-            // when no tradable open was returned for this particular window.
-            cache = None;
-        } else if q.from <= start.to_string()
-            && q.bars.last().is_some_and(|b| b.date >= through_day)
-        {
-            return Ok((old.unwrap(), None));
-        }
-    }
-    // A complete latest close is not enough when rebuilding an active round.
-    // An earlier missing row can remove a fill or change a confirmed plan.
-    let contains = |q: &QuoteSet, day: &str| {
-        q.bars
-            .binary_search_by(|b| b.date.as_str().cmp(day))
-            .is_ok()
-    };
-    let mut required = Vec::new();
-    let mut confirmed = None;
     if let QuoteUse::Monitor {
         first,
         prior,
         actions,
     } = purpose
     {
-        confirmed = actions.map(|events| (first, events));
-        let last = end.to_string();
-        let in_window = |d: &&str| *d >= first && *d <= last.as_str();
-        required.extend(prior.into_iter().filter(in_window));
-        // If another query already shortened the cache, a tail refresh cannot
-        // repair the missing sessions. Fetch the requested range in full.
-        cache = cache.filter(|q| required.iter().all(|d| contains(q, d)));
-        if let Some(q) = &old {
-            required.extend(q.bars.iter().map(|b| b.date.as_str()).filter(in_window));
+        // Recheck the active round with the provider, even on a same-day retry.
+        let fresh = fetch(http, s, start, end)?;
+        let cached = old
+            .iter()
+            .flat_map(|q| q.bars.iter().map(|b| b.date.as_str()));
+        for day in prior
+            .into_iter()
+            .chain(cached)
+            .filter(|d| *d >= first && *d <= through.as_str())
+        {
+            ensure!(
+                fresh
+                    .bars
+                    .binary_search_by(|b| b.date.as_str().cmp(day))
+                    .is_ok(),
+                "{s} 缺少本轮历史日线 {day}，监控快照未更新"
+            );
+        }
+        if let Some(events) = actions.filter(|_| first <= through.as_str()) {
+            for (day, event) in events.range(first.to_owned()..=through.clone()) {
+                ensure!(
+                    fresh.actions.get(day) == Some(event),
+                    "{s} {day} 分红送转记录缺失或变动，监控快照未更新"
+                );
+            }
+        }
+        if let Some(mut wide) = old.clone() {
+            // Gaps before activation must not block the round or erase older history.
+            if wide.through >= first_day
+                && wide.from <= through
+                && wide.merge(fresh.clone()).is_ok()
+                && old.as_ref() != Some(&wide)
+            {
+                store::cache_put(c, &wide, old.as_ref())?;
+            }
+        } else {
+            store::cache_put(c, &fresh, None)?;
+        }
+        return Ok(fresh);
+    }
+    if let Some(q) = &old {
+        q.from.parse::<NaiveDate>()?;
+        if q.from <= first_day
+            && q.bars.last().is_some_and(|b| b.date >= through)
+            && q.bars.iter().any(|bar| bar.volume > 0.)
+        {
+            ensure!(usable(q), "{s} 在回测区间内没有可成交日线");
+            return Ok(old.unwrap());
         }
     }
-    // Raw monitoring bars can seed the new cache, but never mix their cash events into a replay.
-    let seed = if since.is_some() && cache.is_none_or(|q| q.from > start.to_string()) {
-        store::cache(c, &format!("raw:{s}"))?.filter(|q| {
-            q.from <= from.to_string()
-                && q.bars.last().is_some_and(|b| b.date >= through_day)
-                && usable(q)
-        })
-    } else {
-        None
-    };
-    let refreshed = if let Some(mut q) = seed {
-        q.symbol = key;
-        let first = from.to_string();
-        q.restrict(&first, &through_day);
-        q.from = first;
-        q.through = through_day.clone();
-        q.source = "本地日线转等比前复权".into();
-        q.into_ratio(http)
-    } else if raw {
-        fetch(http, s, from, through, "未复权").map(|mut q| {
-            q.symbol = key;
-            q
-        })
-    } else {
-        market::refresh_with(http, s, from, through, cache, fetch)
-    };
-    match refreshed {
-        Ok(mut new) => {
-            ensure!(usable(&new), "{s} 在回测区间内没有可成交日线");
-            if let Some(day) = required.into_iter().find(|d| !contains(&new, d)) {
-                anyhow::bail!("{s} 缺少本轮历史日线 {day}，监控快照未更新");
-            }
-            if let Some((first, events)) = confirmed {
-                for (day, event) in events.range(first.to_string()..) {
-                    ensure!(
-                        new.actions.get(day) == Some(event),
-                        "{s} {day} 分红送转记录缺失或变动，监控快照未更新"
-                    );
-                }
-            }
-            // Only the index can safely retain a prefix across a change of source.
-            // Keep the older prefix and still check the overlap for missing sessions.
-            if let Some(q) = old.as_ref().filter(|q| {
-                research
-                    && s == "sh000001"
-                    && q.from < new.from
-                    && new.from == from.to_string()
-                    && q.through >= new.from
-            }) {
-                let prefix = q.bars.partition_point(|b| b.date < new.from);
-                new.bars.splice(..0, q.bars[..prefix].iter().cloned());
-                new.actions.extend(
-                    q.actions
-                        .range(..new.from.clone())
-                        .map(|(d, a)| (d.clone(), a.clone())),
-                );
-                new.invalid_days.extend(
-                    q.invalid_days
-                        .iter()
-                        .filter(|day| **day < new.from)
-                        .cloned(),
-                );
-                new.from.clone_from(&q.from);
-            }
-            // Switching providers for a short ETF window must not replace
-            // long research history. The dashboard needs the current calendar.
-            if old.as_ref().is_some_and(|q| {
-                (raw || research || (s != "sh000001" && new.source != q.source))
-                    && !new.retains_history(q)
-            }) {
-                return Ok((
-                    new,
-                    research.then(|| format!("{s} 返回的历史日线不完整，未覆盖已有缓存")),
-                ));
-            }
-            if research {
-                new.invalid_days.sort_unstable();
-                new.invalid_days.dedup();
-            }
-            if old.as_ref() != Some(&new) {
-                store::cache_put(c, &new, old.as_ref())?
-            }
-            Ok((new, None))
-        }
-        Err(e) => {
-            if research {
-                if let Some(q) = old.filter(|q| q.from <= start.to_string() && usable(q)) {
-                    let d = q.bars.last().context("空缓存")?.date.clone();
-                    return Ok((q, Some(format!("{s} 使用截至 {d} 的缓存：{e}"))));
-                }
-            }
-            Err(e)
-        }
+    let cached = old
+        .as_ref()
+        .filter(|q| q.bars.iter().any(|bar| bar.volume > 0.));
+    let new = market::refresh_with(http, s, start, end, cached, fetch)?;
+    ensure!(usable(&new), "{s} 在回测区间内没有可成交日线");
+    if old.as_ref() != Some(&new) {
+        store::cache_put(c, &new, old.as_ref())?;
     }
+    Ok(new)
 }
+
+pub fn stock_history(path: &Path, code: &str, end: NaiveDate) -> Result<Vec<Bar>> {
+    let end = end.min(close_cutoff(now()));
+    let s = market::symbol(code)?;
+    let db = store::db(path)?;
+    let http = market::client()?;
+    let last = end.to_string();
+    let mut q = if market::is_fund(&s) {
+        obtain(
+            &db,
+            &http,
+            &s,
+            market::HISTORY_START,
+            end,
+            QuoteUse::Preview,
+            market::fetch,
+        )?
+    } else {
+        // Older K lines may predate reliable dividend records. A chart-only
+        // extension must never certify that period for trading.
+        let key = format!("chart:{s}");
+        let chart = store::cache(&db, &key)?;
+        let mut cached = chart.clone();
+        if let Some(mut recent) = store::cache(&db, &s)? {
+            recent.actions.clear();
+            if let Some(q) = &mut cached {
+                if recent.from <= q.through && recent.through > q.through {
+                    q.merge(recent)?;
+                }
+            } else {
+                cached = Some(recent);
+            }
+        }
+        let mut q = market::refresh_with(
+            &http,
+            &s,
+            market::HISTORY_START,
+            end,
+            cached.as_ref(),
+            market::prices,
+        )?;
+        q.symbol = key;
+        if chart.as_ref() != Some(&q) {
+            store::cache_put(&db, &q, chart.as_ref())?;
+        }
+        q
+    };
+    q.bars.retain(|b| b.date <= last);
+    Ok(q.bars)
+}
+
 pub(crate) fn close_cutoff(stamp: chrono::DateTime<chrono::FixedOffset>) -> NaiveDate {
-    stamp.date_naive() - Days::new(u64::from(stamp.hour() < 15))
+    let day = stamp.date_naive() - Days::new(u64::from(stamp.hour() < 15));
+    day - Days::new(day.weekday().number_from_monday().saturating_sub(5).into())
 }
 
 fn recent_bars(quote: QuoteSet, end: NaiveDate) -> Vec<Bar> {
@@ -241,7 +200,7 @@ pub fn member_cache(path: &Path, id: i64) -> Result<History> {
 pub fn member_quote(path: &Path, code: &str) -> Result<Vec<Bar>> {
     let end = close_cutoff(now());
     let c = store::db(path)?;
-    let (quote, _) = obtain(
+    let quote = obtain(
         &c,
         &market::client()?,
         &market::symbol(code)?,
@@ -267,27 +226,15 @@ pub fn benchmark_closes(
     let db = store::db(path)?;
     let first = start.to_string();
     let last = end.to_string();
-    let cached = store::cache(&db, symbol)?;
-    let covered = cached.as_ref().is_some_and(|q| {
-        q.bars.binary_search_by(|b| b.date.cmp(&first)).is_ok()
-            && q.bars.binary_search_by(|b| b.date.cmp(&last)).is_ok()
-    });
-    let quote = if covered {
-        cached.unwrap()
-    } else {
-        // Only extend an index when the requested first session is already
-        // present. Older comparisons must not pull unrelated cache dates.
-        let tail = cached.as_ref().filter(|q| {
-            q.bars.binary_search_by(|b| b.date.cmp(&first)).is_ok()
-                && q.bars.last().is_some_and(|b| b.date < last)
-        });
-        let q = market::refresh(&market::client()?, symbol, start, end, tail)?;
-        // A partial vendor response is still usable for display, but must not erase other dates.
-        if cached.as_ref().is_none_or(|old| q.retains_history(old)) {
-            store::cache_put(&db, &q, cached.as_ref())?;
-        }
-        q
-    };
+    let quote = obtain(
+        &db,
+        &market::client()?,
+        symbol,
+        start,
+        end,
+        QuoteUse::Research,
+        market::fetch,
+    )?;
     Ok(quote
         .bars
         .into_iter()
@@ -416,7 +363,7 @@ fn prepare_with(
         };
         obtain(&conn, &http, "sh000001", from, through, purpose, fetch).context("获取上证交易日历")
     };
-    let (mut index, mut index_warning) = calendar(warm, end)?;
+    let mut index = calendar(warm, end)?;
     let cutoff = end.to_string();
     let latest: NaiveDate = index
         .bars
@@ -456,7 +403,7 @@ fn prepare_with(
         // A weekend or exchange holiday moves both bounds back. Fill the earlier
         // days before clipping so a wide cache and a cold request see the same bars.
         if index.from > warm.to_string() {
-            (index, index_warning) = calendar(warm, asof)?;
+            index = calendar(warm, asof)?;
         }
         index.restrict(&warm.to_string(), &asof.to_string());
         ensure!(
@@ -468,7 +415,7 @@ fn prepare_with(
         );
         begin
     };
-    let mut notes: Vec<String> = index_warning.into_iter().collect();
+    let mut notes = Vec::new();
     let mut sources = BTreeMap::from([("上证指数".into(), index.source)]);
     if latest < end {
         notes.push(format!("最近可核验的上证收盘为 {latest}"));
@@ -601,7 +548,7 @@ fn calculate(
     replay_window(p, portfolio, &window, results.into_inner().unwrap())
 }
 
-type MemberQuote = (String, Result<(QuoteSet, Option<String>)>);
+type MemberQuote = (String, Result<QuoteSet>);
 
 fn replay_window(
     p: &ResearchDraft,
@@ -624,24 +571,17 @@ fn replay_window(
     let through = asof.to_string();
     for (code, out) in results {
         match out {
-            Ok((mut q, note)) => {
+            Ok(mut q) => {
                 // An empty per-symbol entry keeps fees and trading limits enabled.
-                // Forward-adjusted bars already include corporate actions.
-                if !monitor {
-                    q.actions.clear();
-                }
                 q.actions
                     .retain(|day, _| day >= &warm_day && day <= &through);
                 // Ex-open holdings equal record-close holdings only across adjacent sessions.
                 for (day, event) in q.actions.range(begin.clone()..) {
-                    if event.cash == 0. {
-                        continue;
-                    }
                     let i = window
                         .index
                         .binary_search_by(|bar| bar.date.cmp(day))
                         .map_err(|_| anyhow::anyhow!("{code} 除息日 {day} 缺少交易日历"))?;
-                    if i > 0 && day > &begin {
+                    if i > 0 && day > &begin && (event.cash > 0. || event.record_date.is_some()) {
                         ensure!(
                             event.record_date.as_ref() == Some(&window.index[i - 1].date),
                             "{code} 除息日 {day} 与登记日不连续，无法核实分红持仓"
@@ -651,9 +591,6 @@ fn replay_window(
                 distributions.insert(code.clone(), std::mem::take(&mut q.actions));
                 if !monitor || balance {
                     q.restrict(&warm_day, &through);
-                }
-                if let Some(w) = note {
-                    notes.push(w)
                 }
                 if !q.invalid_days.is_empty() {
                     notes.push(format!(
@@ -677,6 +614,11 @@ fn replay_window(
                 if let Some(last) = v.last() {
                     if last.date < asof.to_string() {
                         ensure!(!monitor, "{code} 最新日线 {}，监控快照未更新", last.date);
+                        ensure!(
+                            !market::is_fund(&q.symbol),
+                            "{code} 通达信日线仅到 {}，缺少估值日 {asof} 的行情，请待更新后重试",
+                            last.date
+                        );
                         notes.push(format!("{code} 行情截至 {}", last.date));
                     }
                     sources.insert(code.clone(), q.source);
@@ -754,13 +696,7 @@ fn replay_window(
 }
 pub fn confirmed_session() -> Result<NaiveDate> {
     let end = close_cutoff(now());
-    let q = market::refresh(
-        &market::client()?,
-        "sh000001",
-        end - Days::new(25),
-        end,
-        None,
-    )?;
+    let q = market::fetch(&market::client()?, "sh000001", end - Days::new(25), end)?;
     q.bars
         .last()
         .context("未找到已收盘指数日线")?
@@ -780,7 +716,7 @@ mod integration {
                 {"code":"600001","name":"A","joined":"2026-11-24"},
                 {"code":"600002","name":"B","joined":"2026-11-24"}
             ],
-            "started": started, "ended":null, "mode":"full",
+            "started": started, "ended":null,
             "allocations":{
                 "600001":{"target":50., "threshold":5.},
                 "600002":{"target":50., "threshold":5.}
@@ -789,14 +725,8 @@ mod integration {
         .unwrap()
     }
 
-    fn sessions(
-        c: &Client,
-        symbol: &str,
-        from: NaiveDate,
-        through: NaiveDate,
-        source: &str,
-    ) -> Result<QuoteSet> {
-        let mut q = sample(c, symbol, from, through, source)?;
+    fn sessions(c: &Client, symbol: &str, from: NaiveDate, through: NaiveDate) -> Result<QuoteSet> {
+        let mut q = sample(c, symbol, from, through)?;
         q.invalid_days.clear();
         q.bars = ["2026-11-25", "2026-11-26", "2026-11-27", "2026-11-30"]
             .into_iter()
@@ -845,7 +775,10 @@ mod integration {
         assert_eq!(plans[0].date, "2026-11-27");
         assert_eq!(plans[1].status, Status::Pending);
         assert_eq!(plans[0].orders[0].qty, 4900);
-        assert!((plans[1].orders[0].amount + 23_529.4).abs() < 1e-8);
+        assert_eq!(plans[0].orders[1].qty, 5000);
+        assert!((plans[0].cash_after - 940.60).abs() < 1e-8);
+        // First close: (4,900 × 15 + 5,000 × 5 + cash) / 2 − 4,900 × 15.
+        assert!((plans[1].orders[0].amount + 23_779.70).abs() < 1e-8);
         let waiting = run(&restart, "2026-11-29")?;
         assert_eq!(waiting.asof, "2026-11-27");
         assert_eq!(waiting.equity[0].cash, restart.capital);
@@ -856,7 +789,10 @@ mod integration {
         );
         let original = run(&morning, "2026-11-30")?;
         let paid = &original.balance.unwrap().plans[1];
-        assert_eq!(paid.status, Status::Filled);
+        // Selling 1,500 shares at 15.60 leaves enough for 4,600 shares at 5.20.
+        assert_eq!(paid.status, Status::Partial);
+        assert_eq!(paid.orders[0].qty, 1500);
+        assert_eq!(paid.orders[1].qty, 4600);
         assert_eq!(paid.orders[0].day.as_deref(), Some("2026-11-30"));
         let monday = run(&restart, "2026-11-30")?;
         let fresh = monday.balance.unwrap();
@@ -908,14 +844,8 @@ mod integration {
         Ok(())
     }
 
-    fn complete(
-        c: &Client,
-        symbol: &str,
-        from: NaiveDate,
-        through: NaiveDate,
-        source: &str,
-    ) -> Result<QuoteSet> {
-        let mut q = sample(c, symbol, from, through, source)?;
+    fn complete(c: &Client, symbol: &str, from: NaiveDate, through: NaiveDate) -> Result<QuoteSet> {
+        let mut q = sample(c, symbol, from, through)?;
         q.invalid_days.clear();
         q.bars = (0..=6)
             .rev()
@@ -934,17 +864,127 @@ mod integration {
     }
 
     #[test]
+    fn research_replays_raw_cash_and_units_without_spending_future_payments() -> Result<()> {
+        fn venue(c: &Client, s: &str, from: NaiveDate, end: NaiveDate) -> Result<QuoteSet> {
+            let mut q = complete(c, s, from, end)?;
+            if s == "sh600001" {
+                q.actions.insert(
+                    "2026-11-26".into(),
+                    market::Distribution {
+                        cash: 1.,
+                        bonus: 0.5,
+                        record_date: Some("2026-11-25".into()),
+                        pay_date: Some("2026-11-27".into()),
+                    },
+                );
+                for b in &mut q.bars {
+                    if b.date.as_str() >= "2026-11-26" {
+                        b.open = 6.;
+                        b.high = 6.;
+                        b.low = 6.;
+                        b.close = 6.;
+                    }
+                }
+            }
+            Ok(q)
+        }
+        let path = std::env::temp_dir().join(format!("research-actions-{}.db", std::process::id()));
+        store::init(&path)?;
+        let draft = ResearchDraft::from(&tracked(""));
+        let full = calculate(&path, &draft, None, "2026-11-27".parse()?, venue)?;
+        let opening = &full.balance.as_ref().unwrap().plans[0].orders[0];
+        assert_eq!(opening.price, Some(10.));
+        assert!(opening.qty > 0);
+        let shares = opening.qty;
+        // Lower ex-day market value triggers a buy. At the payment-day
+        // open the receivable still cannot finance that order.
+        let result = full.balance.as_ref().unwrap();
+        let buy = &result.plans[1].orders[0];
+        assert_eq!(buy.day.as_deref(), Some("2026-11-27"));
+        assert_eq!(buy.price, Some(6.));
+        assert_eq!(buy.qty, 100);
+        assert_eq!(result.shares["600001"], shares * 3 / 2 + buy.qty);
+        let cost = buy.qty as f64 * 6. + buy.costs;
+        let paid = full.equity.last().unwrap();
+        let ex = &full.equity[full.equity.len() - 2];
+        assert_eq!(ex.receivable, shares as f64);
+        assert_eq!(paid.dividends_paid, shares as f64);
+        assert!(cost <= ex.cash);
+        assert!((paid.cash - ex.cash + cost - shares as f64).abs() < 1e-7);
+        assert!((paid.value + buy.costs - full.equity[0].value).abs() < 1e-7);
+        // Make the local window longer at the front, then rewind across the ex date offline.
+        let db = store::db(&path)?;
+        for symbol in ["sh000001", "sh600001", "sh600002"] {
+            let old = store::cache(&db, symbol)?.unwrap();
+            let mut q = old.clone();
+            q.from = "2020-01-01".into();
+            store::cache_put(&db, &q, Some(&old))?;
+        }
+        let before = calculate(&path, &draft, None, "2026-11-25".parse()?, |_, _, _, _| {
+            panic!("cache miss")
+        })?;
+        assert!(before.actions["600001"].is_empty());
+        assert_eq!(before.equity.last().unwrap().receivable, 0.);
+        assert_eq!(before.bars["600001"].last().unwrap().close, 10.);
+        assert_eq!(store::cache(&db, "sh600001")?.unwrap().actions.len(), 1);
+        drop(db);
+        std::fs::remove_file(path)?;
+        Ok(())
+    }
+
+    #[test]
+    fn tail_merge_preserves_earlier_events_and_rejects_a_missing_payout() -> Result<()> {
+        let http = market::client()?;
+        let mut wide = sample(
+            &http,
+            "sh600001",
+            "2016-01-01".parse()?,
+            "2026-11-27".parse()?,
+        )?;
+        for day in ["2016-12-05", "2026-11-27"] {
+            wide.actions.insert(
+                day.into(),
+                market::Distribution {
+                    cash: 1.,
+                    ..Default::default()
+                },
+            );
+        }
+        let original = wide.clone();
+        let mut tail = sample(
+            &http,
+            "sh600001",
+            "2025-06-30".parse()?,
+            "2026-11-30".parse()?,
+        )?;
+        assert!(wide.merge(tail.clone()).is_err());
+        assert!(wide == original);
+        tail.actions
+            .insert("2026-11-27".into(), wide.actions["2026-11-27"].clone());
+        tail.actions.insert(
+            "2026-11-30".into(),
+            market::Distribution {
+                bonus: 4.,
+                ..Default::default()
+            },
+        );
+        wide.merge(tail)?;
+        assert_eq!(wide.actions.len(), 3);
+        assert_eq!(wide.bars.len(), 11);
+        assert_eq!(wide.actions["2016-12-05"].cash, 1.);
+        Ok(())
+    }
+
+    #[test]
     fn monitor_replays_pending_and_paid_dividends_once_and_rejects_lost_events() -> Result<()> {
         fn with_dividend(
             c: &Client,
             symbol: &str,
             from: NaiveDate,
             through: NaiveDate,
-            source: &str,
         ) -> Result<QuoteSet> {
-            let mut q = complete(c, symbol, from, through, source)?;
+            let mut q = complete(c, symbol, from, through)?;
             if symbol == "sh600001" {
-                ensure!(source == "未复权", "监控必须用未复权价");
                 let ex = from + WARMUP + Days::new(1);
                 q.actions.insert(
                     ex.to_string(),
@@ -1009,14 +1049,8 @@ mod integration {
 
     #[test]
     fn active_round_rejects_missing_history_but_ignores_pre_activation_gaps() -> Result<()> {
-        fn gap(
-            c: &Client,
-            symbol: &str,
-            from: NaiveDate,
-            through: NaiveDate,
-            source: &str,
-        ) -> Result<QuoteSet> {
-            let mut q = complete(c, symbol, from, through, source)?;
+        fn gap(c: &Client, symbol: &str, from: NaiveDate, through: NaiveDate) -> Result<QuoteSet> {
+            let mut q = complete(c, symbol, from, through)?;
             if symbol == "sh600002" {
                 let hole = (through - Days::new(2)).to_string();
                 q.bars.retain(|bar| bar.date != hole);
@@ -1038,8 +1072,8 @@ mod integration {
         };
         store::commit_monitor(&mut c, &original)?;
         let index = store::cache(&c, "sh000001")?.unwrap();
-        let missing_index = run(next, |c, s, from, through, source| {
-            let mut q = complete(c, s, from, through, source)?;
+        let missing_index = run(next, |c, s, from, through| {
+            let mut q = complete(c, s, from, through)?;
             if s == "sh000001" {
                 let hole = (through - Days::new(2)).to_string();
                 q.bars.retain(|bar| bar.date != hole);
@@ -1049,10 +1083,10 @@ mod integration {
         .unwrap_err();
         assert!(format!("{missing_index:#}").contains(&hole));
         assert!(store::cache(&c, "sh000001")?.unwrap() == index);
-        let old = store::cache(&c, "raw:sh600002")?.unwrap();
+        let old = store::cache(&c, "sh600002")?.unwrap();
         let failure = run(next, gap).unwrap_err().to_string();
         assert!(failure.contains("600002") && failure.contains(&hole));
-        assert!(store::cache(&c, "raw:sh600002")?.unwrap() == old);
+        assert!(store::cache(&c, "sh600002")?.unwrap() == old);
 
         // A different reader can have replaced the shared cache. The prior
         // committed round remains authoritative for which sessions are required.
@@ -1066,8 +1100,8 @@ mod integration {
             serde_json::to_value(saved)?,
             serde_json::to_value(original)?
         );
-        let repaired = run(next, |c, s, from, through, source| {
-            let mut q = complete(c, s, from, through, source)?;
+        let repaired = run(next, |c, s, from, through| {
+            let mut q = complete(c, s, from, through)?;
             let outside = (through - Days::new(4)).to_string();
             q.bars.retain(|bar| bar.date != outside);
             Ok(q)
@@ -1106,8 +1140,8 @@ mod integration {
         refresh(&mut c, first, complete)?;
         let original = store::latest_monitor(&c, p.id, round)?.unwrap();
         assert_eq!(original.replay.asof, first.to_string());
-        let failure = refresh(&mut c, next, |c, s, from, through, source| {
-            let mut q = complete(c, s, from, through, source)?;
+        let failure = refresh(&mut c, next, |c, s, from, through| {
+            let mut q = complete(c, s, from, through)?;
             if s == "sh600002" {
                 q.bars.pop();
             }
@@ -1144,13 +1178,7 @@ mod integration {
 
     // A deterministic venue with a weekend cutoff, a non-trading anniversary
     // and a position whose first anchor depends on the first day of warm-up.
-    fn sample(
-        _: &Client,
-        symbol: &str,
-        from: NaiveDate,
-        through: NaiveDate,
-        source: &str,
-    ) -> Result<QuoteSet> {
+    fn sample(_: &Client, symbol: &str, from: NaiveDate, through: NaiveDate) -> Result<QuoteSet> {
         let from = from.to_string();
         let through = through.to_string();
         let within = |d: &str| d >= from.as_str() && d <= through.as_str();
@@ -1181,9 +1209,9 @@ mod integration {
         Ok(QuoteSet {
             symbol: symbol.into(),
             name: symbol.into(),
-            source: source.into(),
+            source: "未复权".into(),
             actions: Default::default(),
-            latest_ex_date: None,
+
             invalid_days: ["2016-12-07", "2025-07-04"]
                 .into_iter()
                 .filter(|d| within(d))
@@ -1238,9 +1266,8 @@ mod integration {
         );
         assert!(summary.win_rate.is_none());
         assert_eq!(summary.total, 0.);
-        assert_eq!(summary.hold_return, 2654.36 / draft.capital - 1.);
         assert_eq!(summary.warning_count, 2); // one bad bar each in index and stock
-        let failure = stock::run_member_with(&path, &context, &draft, b, |_, _, _, _, _| {
+        let failure = stock::run_member_with(&path, &context, &draft, b, |_, _, _, _| {
             anyhow::bail!("测试断网")
         })
         .unwrap_err();
@@ -1274,7 +1301,7 @@ mod integration {
             )?;
             for pool in [&draft, &only] {
                 let mut result =
-                    stock::run_member_with(&path, &frozen, pool, member, |_, _, _, _, _| {
+                    stock::run_member_with(&path, &frozen, pool, member, |_, _, _, _| {
                         panic!("should reuse cached member quotes")
                     })?;
                 assert_eq!(result.replay.asof, "2026-11-27");
@@ -1367,21 +1394,20 @@ mod integration {
         let [a, b, c] = draft.members.as_slice() else {
             unreachable!()
         };
-        let stopped =
-            stock::run_member_with(&path, &stored, &draft, b, |client, s, from, end, source| {
-                let mut q = sessions(client, s, from, end, source)?;
-                for bar in &mut q.bars {
-                    bar.volume = 0.;
-                }
-                Ok(q)
-            })
-            .unwrap_err();
+        let stopped = stock::run_member_with(&path, &stored, &draft, b, |client, s, from, end| {
+            let mut q = sessions(client, s, from, end)?;
+            for bar in &mut q.bars {
+                bar.volume = 0.;
+            }
+            Ok(q)
+        })
+        .unwrap_err();
         assert!(format!("{stopped:#}").contains("没有可成交日线"));
         let db = store::db(&path)?;
         assert!(store::cache(&db, "sh600002")?.is_none());
         // An older preview may already have populated the cache with valid
         // dates but no tradable opens. It must not make a retry fail forever.
-        let mut placeholders = sessions(&market::client()?, "sh600002", stored.warm, day, "腾讯")?;
+        let mut placeholders = sessions(&market::client()?, "sh600002", stored.warm, day)?;
         for bar in &mut placeholders.bars {
             bar.volume = 0.;
         }
@@ -1466,7 +1492,7 @@ mod integration {
             assert_eq!(wide.trades[0].bought, "2016-12-06");
             assert!(wide.trades[0].buy_cost > 0.);
             assert!(wide.actions[code].is_empty());
-            assert!(store::cache(&db, &format!("raw:{symbol}"))?.is_none());
+
             let cached = |s: &str| store::cache(&db, s).unwrap().unwrap();
             let before = [cached("sh000001"), cached(&symbol)];
             check(calculate(&hot, &draft, None, cutoff, sample)?);
@@ -1484,7 +1510,7 @@ mod integration {
     }
 
     #[test]
-    fn refresh_caps_legacy_history_and_reuses_new_close() -> Result<()> {
+    fn refresh_preserves_early_history_and_reuses_new_close() -> Result<()> {
         let c = Connection::open_in_memory()?;
         c.execute_batch("CREATE TABLE quotes(symbol TEXT PRIMARY KEY, body TEXT NOT NULL)")?;
         let client = market::client()?;
@@ -1493,7 +1519,6 @@ mod integration {
             "sh000001",
             market::HISTORY_START,
             "2026-11-27".parse()?,
-            "腾讯",
         )?;
         let mut early = old.bars[0].clone();
         early.date = "2001-01-05".into();
@@ -1510,13 +1535,12 @@ mod integration {
                 fetch,
             )
         };
-        let (updated, note) = run(|client, s, from, end, source| {
+        let updated = run(|client, s, from, end| {
             assert!(from >= end - Months::new(120) - WARMUP);
-            sample(client, s, from, end, source)
+            sample(client, s, from, end)
         })?;
-        assert!(note.is_none());
         assert_eq!(updated.bars[0].date, "2001-01-05");
-        let (cached, _) = run(|_, _, _, _, _| panic!("new close should be cached"))?;
+        let cached = run(|_, _, _, _| panic!("new close should be cached"))?;
         assert!(cached == updated);
         Ok(())
     }
@@ -1530,51 +1554,39 @@ mod integration {
         let first = "2016-11-01".parse()?;
         let warm = "2025-06-30".parse()?;
         let end = "2026-11-30".parse()?;
-        let old = sample(&client, symbol, first, "2026-11-27".parse()?, "腾讯")?;
+        let old = sample(&client, symbol, first, "2026-11-27".parse()?)?;
         store::cache_put(&c, &old, None)?;
-        let (short, _) = obtain(
-            &c,
-            &client,
-            symbol,
-            warm,
-            end,
-            QuoteUse::Monitor {
-                first: "2025-06-30",
-                prior: vec![],
-                actions: None,
-            },
-            |c, s, start, end, source| {
-                ensure!(source != "腾讯", "行情中断");
-                sample(c, s, start, end, source)
-            },
-        )?;
-        assert_eq!(short.source, "未复权");
-        assert_eq!(short.bars.last().unwrap().date, "2026-11-30");
-        assert!(store::cache(&c, symbol)?.unwrap() == old);
         let refresh = |fetch| obtain(&c, &client, symbol, warm, end, QuoteUse::Research, fetch);
-        let (_, note) = refresh(|c, s, start, end, source| {
-            let mut q = sample(c, s, start, end, source)?;
+        assert!(refresh(|_, _, _, _| anyhow::bail!("扶摇连接失败")).is_err());
+        let failure = refresh(|c, s, start, end| {
+            let mut q = sample(c, s, start, end)?;
             q.bars.retain(|b| b.date != "2025-11-28");
             Ok(q)
-        })?;
-        assert!(note.unwrap().contains("未覆盖已有缓存"));
+        })
+        .err()
+        .unwrap();
+        assert!(failure.to_string().contains("未覆盖已有缓存"));
         assert!(store::cache(&c, symbol)?.unwrap() == old);
-        let (updated, note) = refresh(|c, s, start, end, source| {
-            let mut q = sample(c, s, start, end, source)?;
+        let updated = refresh(|c, s, start, end| {
+            let mut q = sample(c, s, start, end)?;
             for bar in &mut q.bars {
                 bar.high += 1.;
             }
             Ok(q)
         })?;
-        assert!(note.is_none());
         assert_eq!(updated.from, old.from);
-        assert_eq!(updated.bars[0].high, old.bars[0].high + 1.);
+        assert_eq!(updated.bars[0].high, old.bars[0].high);
+        assert_eq!(updated.bars.last().unwrap().high, 14.1);
         assert_eq!(updated.bars.last().unwrap().date, "2026-11-30");
         assert!(store::cache(&c, symbol)?.unwrap() == updated);
         Ok(())
     }
     #[test]
     fn switches_daily_bar_cutoff_at_shanghai_close() {
+        assert_eq!(
+            close_cutoff("2026-11-30T09:15:00+08:00".parse().unwrap()).to_string(),
+            "2026-11-27"
+        );
         for (time, expected) in [("14:59:59", "2026-11-26"), ("15:00:00", "2026-11-27")] {
             let stamp = format!("2026-11-27T{time}+08:00").parse().unwrap();
             assert_eq!(close_cutoff(stamp).to_string(), expected);
@@ -1583,6 +1595,7 @@ mod integration {
     #[test]
     #[ignore = "requires live market services"]
     fn live_benchmark_and_cached_subrange() {
+        crate::fuyao::init_live_test();
         let path = std::env::temp_dir().join(format!("benchmark-test-{}.db", std::process::id()));
         store::init(&path).unwrap();
         let from = "2025-12-01".parse().unwrap();
@@ -1601,7 +1614,97 @@ mod integration {
     }
     #[test]
     #[ignore = "requires live market services"]
+    fn live_raw_balance_offline_replay() -> Result<()> {
+        crate::fuyao::init_live_test();
+        let path = std::env::temp_dir().join(format!("raw-balance-{}.db", std::process::id()));
+        store::init(&path)?;
+        let draft: ResearchDraft = serde_json::from_value(serde_json::json!({
+            "name":"十年未复权验证", "capital":200000., "years":10,
+            "members":[{"code":"511010","name":"国债ETF"},{"code":"513100","name":"纳指ETF"},
+                {"code":"518880","name":"黄金ETF"},{"code":"601988","name":"中国银行"},{"code":"600674","name":"川投能源"}],
+            "allocations":{"511010":{"target":60.,"threshold":0.},"513100":{"target":10.,"threshold":15.},
+                "518880":{"target":10.,"threshold":15.},"601988":{"target":10.,"threshold":15.},"600674":{"target":10.,"threshold":15.}}
+        }))?;
+        let end = "2026-12-21".parse()?;
+        let r = calculate(&path, &draft, None, end, market::fetch)?;
+        let mut local = calculate(&path, &draft, None, end, |_, _, _, _| panic!("offline"))?;
+        local.checked.clone_from(&r.checked);
+        assert_eq!(serde_json::to_vec(&r)?, serde_json::to_vec(&local)?);
+        let last = r.equity.last().unwrap();
+        println!(
+            "{} sessions={} equity={} drawdown={} paid={} tax={} plans={} sources={:?}",
+            r.asof,
+            r.equity.len(),
+            last.value,
+            crate::experiments::max_drawdown(&r.equity),
+            last.dividends_paid,
+            last.dividend_tax,
+            r.balance.as_ref().unwrap().plans.len(),
+            r.sources
+        );
+        for (code, actions) in &r.actions {
+            println!("{code} events={}", actions.len());
+        }
+        assert_eq!(r.actions["513100"]["2022-01-13"].bonus, 4.);
+        assert!(last.dividends_paid > 0.);
+        assert_eq!(r.asof, "2026-12-21");
+        std::fs::remove_file(path)?;
+        Ok(())
+    }
+    #[test]
+    #[ignore = "requires live market services"]
+    fn live_raw_events() -> Result<()> {
+        crate::fuyao::init_live_test();
+        let c = market::client()?;
+        for (code, day) in [
+            ("000538", "2024-11-25"),
+            ("600519", "2022-12-27"),
+            ("511030", "2025-03-19"),
+            ("511220", "2023-01-16"),
+            ("513500", "2022-03-29"),
+        ] {
+            let q = market::fetch(
+                &c,
+                &market::symbol(code)?,
+                "2016-12-21".parse()?,
+                "2026-12-21".parse()?,
+            )?;
+            let event = q.actions.get(day).context("缺少样本权益事件")?;
+            println!("{code} {day} {:?} {} events", event, q.actions.len());
+            assert!(event.bonus != 0. || (event.cash > 0. && event.pay_date.is_some()));
+        }
+        Ok(())
+    }
+    #[test]
+    #[ignore = "requires live market services"]
+    fn live_portfolio() -> Result<()> {
+        crate::fuyao::init_live_test();
+        let path = std::env::temp_dir().join(format!("portfolio-live-{}.db", std::process::id()));
+        store::init(&path)?;
+        let mut p = tracked("2026-11-24T08:00:00+08:00");
+        let Strategy::Balance { allocations, .. } = &mut p.strategy else {
+            unreachable!()
+        };
+        for (m, code) in p.members.iter_mut().zip(["600036", "510300"]) {
+            let allocation = allocations.remove(&m.code).unwrap();
+            m.code = code.into();
+            allocations.insert(m.code.clone(), allocation);
+        }
+        p.years = 10;
+        let r = run_experiment(&path, ResearchDraft::from(&p))?.replay;
+        println!("十年回测 {} {} {:?}", r.asof, r.equity.len(), r.sources);
+        assert!(r.equity.len() > 2200);
+        let m = monitor(&path, p)?.replay;
+        println!("监控 {} {} {:?}", m.asof, m.equity.len(), m.sources);
+        assert_eq!(m.bars.len(), 2);
+        assert_eq!(m.asof, r.asof);
+        std::fs::remove_file(path)?;
+        Ok(())
+    }
+    #[test]
+    #[ignore = "requires live market services"]
     fn real_etf_restart() {
+        crate::fuyao::init_live_test();
         let path = std::env::temp_dir().join(format!("portfolio-smoke-{}.db", std::process::id()));
         store::init(&path).unwrap();
         let db = store::db(&path).unwrap();

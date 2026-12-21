@@ -48,7 +48,13 @@ impl Distribution {
         (price - self.cash) / (1. + self.bonus)
     }
     pub fn units(&self, units: u64) -> u64 {
-        (units as f64 * (1. + self.bonus) + 1e-8).floor() as u64
+        let scaled = units as f64 * (1. + self.bonus);
+        if self.bonus < 0. {
+            // Consolidations such as 511030 round a fractional unit up.
+            (scaled - 1e-8).ceil() as u64
+        } else {
+            (scaled + 1e-8).floor() as u64
+        }
     }
     pub fn adjust_bar(&self, bar: &mut Bar) {
         for p in [&mut bar.open, &mut bar.close, &mut bar.high, &mut bar.low] {
@@ -81,7 +87,7 @@ pub fn opening(code: &str, bars: &[Bar], i: usize, actions: &Actions) -> Opening
     };
     let mut reference = prev.close;
     let mut lots = prev.volume;
-    // Use only information available at the open. Eastmoney reports turnover in lots.
+    // Use only information available at the open. Volume has already been converted to lots.
     for (_, event) in events.range::<String, _>((
         std::ops::Bound::Excluded(&prev.date),
         std::ops::Bound::Included(&bar.date),

@@ -1,7 +1,11 @@
-import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { Toggle } from "@/components/ui/toggle";
-import { Label } from "@/components/ui/label";
-import { Switch } from "@/components/ui/switch";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import {
   Select,
   SelectTrigger,
@@ -9,8 +13,6 @@ import {
   SelectContent,
   SelectGroup,
   SelectItem,
-  SelectLabel,
-  SelectSeparator,
 } from "@/components/ui/select";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import {
@@ -24,7 +26,7 @@ import { Separator } from "@/components/ui/separator";
 import { CardContent } from "@/components/ui/card";
 import { Spinner } from "@/components/ui/spinner";
 import { Badge } from "@/components/ui/badge";
-import { ChevronRight, Focus } from "lucide-react";
+import { ChevronRight, LocateFixed, Settings2 } from "lucide-react";
 import { EquityPlot, EquityReadout } from "./EquityPlot";
 import { RequestError } from "./RequestError";
 import { Button } from "@/components/ui/button";
@@ -38,7 +40,7 @@ import {
   cname,
   color,
 } from "./types";
-import { drawdown, drawdownPercent, holdCurve, metrics } from "./experimentMetrics";
+import { drawdown, drawdownPercent, metrics } from "./experimentMetrics";
 
 import { invoke } from "./api";
 import { PanelHead, signed } from "./Sheets";
@@ -46,9 +48,8 @@ export function EquityReview({
   r,
   extraAction,
   onTrade,
-  buyAndHold: hold,
   seriesName = r.portfolio.name,
-  title = "回测权益走势",
+  title,
 }: {
   r:
     | ResearchReport
@@ -59,7 +60,6 @@ export function EquityReview({
   title?: string;
   seriesName?: string;
   extraAction?: ReactNode;
-  buyAndHold?: Report["equity"];
   onTrade?: (t: Trade) => void;
 }) {
   const points = r.equity,
@@ -73,12 +73,9 @@ export function EquityReview({
     point = points[i],
     last = points[n - 1];
   const research = "bars" in r;
-  const passiveAccount = "balance" in r ? r.balance.hold : "hold" in r ? r.hold : undefined;
-  const [showPassive, setShowPassive] = useState(true);
-  const indexOnly = research && !hold && !passiveAccount?.length;
   const stored = "basis" in r ? r.basis?.benchmark : undefined;
   const [symbol, setSymbol] = useState(
-    hold ? "hold" : stored ? "sh000001" : "sh000300",
+    stored ? "sh000001" : "sh000300",
   );
   const [unit, setUnit] = useState<"%" | "元">("%");
   const [liveQuotes, setQuotes] = useState<Record<string, number>>();
@@ -99,7 +96,7 @@ export function EquityReview({
       );
       return;
     }
-    if (!symbol || symbol === "hold") {
+    if (!symbol) {
       setStatus("");
       return;
     }
@@ -132,13 +129,12 @@ export function EquityReview({
   const percent = unit === "%";
   const base = quotes?.[firstDate];
   const benchmark = useMemo(() => {
-    if (symbol === "hold" && hold) return holdCurve(points, hold, capital, percent);
     return points.map((p) => {
       const close = quotes?.[p.date];
       if (!base || !close) return null;
       return percent ? (close / base - 1) * 100 : (capital * close) / base;
     });
-  }, [points, quotes, base, capital, percent, symbol, hold]);
+  }, [points, quotes, base, capital, percent]);
   const readIndex = hover !== null && points[hover] ? hover : i;
   const selected = points[readIndex];
   const strategyValue = percent
@@ -146,14 +142,6 @@ export function EquityReview({
     : selected.value;
   const benchmarkValue = benchmark[readIndex];
   const delta = benchmarkValue === null ? null : strategyValue - benchmarkValue;
-  const passive = useMemo(
-    () => showPassive && passiveAccount?.length
-      ? holdCurve(points, passiveAccount, capital, percent)
-      : undefined,
-    [showPassive, passiveAccount, points, capital, percent],
-  );
-  const heldValue = passive?.[readIndex];
-  const vsHold = heldValue == null ? null : strategyValue - heldValue;
   const valueLabel = (v: number | null) =>
     v === null ? "—" : percent ? signed(v) + "%" : "¥" + money(v);
   const csi = research ? "沪深300 · 联网" : "沪深300";
@@ -162,8 +150,7 @@ export function EquityReview({
       ? "上证指数 · 快照"
       : "上证指数 · 联网"
     : "上证指数";
-  const indexName =
-    symbol === "hold" ? "买入并持有" : symbol === "sh000300" ? csi : shanghai;
+  const indexName = symbol === "sh000300" ? "沪深300" : "上证指数";
 
   const involved = useMemo(
     () =>
@@ -188,165 +175,106 @@ export function EquityReview({
   );
   return (
     <section className="researchchart flex min-h-0 flex-1 flex-col gap-4 overflow-auto [&_.equityPlot]:min-h-56">
-      <PanelHead title={title}>
-        {extraAction}
-        {!!passiveAccount?.length && (
-          <Label
-            className="mr-2 h-8 cursor-pointer whitespace-nowrap font-control"
-            title={"balance" in r
-              ? "按首次实际建仓持有至回测结束，保留余款，不再调仓"
-              : "本金等分且不超过单只上限，各标的首次可买时按整手买入，余款留作现金"}
-          >
-            买入并持有
-            <Switch checked={showPassive} onCheckedChange={setShowPassive} />
-          </Label>
-        )}
-        <Select
-          value={symbol || "none"}
-          onValueChange={(value) => {
-            setQuotes(undefined);
-            setSymbol(value === "none" ? "" : value);
-          }}
-        >
-          <SelectTrigger
-            size="sm"
-            className="w-30 font-control"
-            aria-label={indexOnly ? "指数基准" : hold ? "对照基准" : "对比指数"}
-          >
-            <SelectValue>
-              {symbol === "sh000300" ? "沪深300" : symbol === "sh000001" ? "上证指数" : undefined}
-            </SelectValue>
-          </SelectTrigger>
-          <SelectContent>
-            {!indexOnly && (
-              <SelectGroup>
-                <SelectItem value="none">{passiveAccount ? "不对比指数" : "不对比"}</SelectItem>
-                {hold && <SelectItem value="hold">买入并持有</SelectItem>}
-              </SelectGroup>
-            )}
-            {hold && <SelectSeparator />}
-            <SelectGroup>
-              {hold && <SelectLabel>指数基准</SelectLabel>}
-              <SelectItem value="sh000300">{csi}</SelectItem>
-              <SelectItem value="sh000001">{shanghai}</SelectItem>
-            </SelectGroup>
-          </SelectContent>
-        </Select>
-        <ToggleGroup
-          type="single"
-          variant="outline"
-          size="sm"
-          aria-label="权益图单位"
-          value={unit}
-          onValueChange={(u) => {
-            if (u === "%" || u === "元") setUnit(u);
-          }}
-        >
-          <ToggleGroupItem value="%" title="收益率（%）">收益率</ToggleGroupItem>
-          <ToggleGroupItem value="元" title="权益金额（元）">金额</ToggleGroupItem>
-        </ToggleGroup>
-      </PanelHead>
-      {"hold_error" in r && r.hold_error && (
-        <CardContent>
-          <Alert variant="warning"><AlertDescription>
-            买入并持有对照不可用 · {r.hold_error}
-          </AlertDescription></Alert>
+      {title && <PanelHead title={title}>{extraAction}</PanelHead>}
+      {original && (
+        <CardContent className="grid grid-cols-2 gap-4 border-b pb-5 tabular-nums @xl:grid-cols-4 [&_b]:block [&_b]:text-xl @2xl:[&_b]:text-2xl [&_b]:font-semibold [&_small]:mb-1 [&_small]:flex [&_small]:h-5 [&_small]:items-center">
+          <div>
+            <small>累计收益</small>
+            <b className={color(original.total)}>{signed(original.total * 100)}%</b>
+          </div>
+          <div>
+            <small>年化收益</small>
+            <b className={color(original.annual ?? 0)}>
+              {original.annual === null ? "—" : signed(original.annual * 100) + "%"}
+            </b>
+          </div>
+          <div>
+            <small className="gap-1">
+              最大回撤
+              <Toggle
+                size="sm"
+                className="size-6 min-w-6 px-0"
+                disabled={!depth}
+                pressed={focused}
+                aria-label="定位最大回撤"
+                title={focused ? "收起回撤详情" : "定位最大回撤"}
+                onPressedChange={(active) => {
+                  setFocused(active);
+                  setHover(null);
+                  setDay(active ? trough : n - 1);
+                }}
+              >
+                <LocateFixed />
+              </Toggle>
+            </small>
+            <b>{drawdownPercent(original.drawdown)}</b>
+          </div>
+          <div>
+            <small>期末权益 / 元</small>
+            <b>{money(last.value)}</b>
+          </div>
         </CardContent>
       )}
-      {original && (
-        <>
-          <CardContent className="ddStats grid grid-cols-2 items-center gap-3 tabular-nums @xl:grid-cols-4 [&_b]:block [&_b]:text-xl [&_b]:font-semibold">
-            <div>
-              <small>累计收益率</small>
-              <b className={color(original.total)}>
-                {signed(original.total * 100)}%
-              </b>
-            </div>
-            <div>
-              <small>年化收益率</small>
-              <b className={color(original.annual ?? 0)}>
-                {original.annual === null
-                  ? "—"
-                  : signed(original.annual * 100) + "%"}
-              </b>
-            </div>
-            <div>
-              <small>最大回撤</small>
-              <b>{drawdownPercent(original.drawdown)}</b>
-            </div>
-            <div>
-              <small>峰谷损失 / 元</small>
-              <b>{money(episode.amount)}</b>
-            </div>
-          </CardContent>
-          <CardContent className="flex flex-wrap items-center justify-between gap-2">
-            <small>
-              {firstDate} 至 {lastDate}
-            </small>
-            <Toggle
-              variant="outline"
-              size="sm"
-              disabled={!depth}
-              pressed={focused}
-              onPressedChange={(active) => {
-                setFocused(active);
-                setHover(null);
-                setDay(active ? trough : n - 1);
-              }}
-            >
-              <Focus data-icon="inline-start" />
-              {focused ? "收起回撤详情" : "定位最大回撤"}
-            </Toggle>
-          </CardContent>
-          <Separator />
-        </>
-      )}
-      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 px-6 text-sm tabular-nums">
-        <span className="flex items-center gap-1.5">
-          <i className="size-2 rounded-sm bg-primary" />
+      <div className="flex flex-wrap items-center gap-x-5 gap-y-2 px-5 text-sm tabular-nums">
+        <span className="flex items-center gap-2">
+          <i className="w-4 border-t-2 border-primary" />
           <span className="max-w-32 truncate">{seriesName}</span>
-          <strong>{valueLabel(strategyValue)}</strong>
+          {!research && <strong>{valueLabel(strategyValue)}</strong>}
         </span>
-        {passive && (
-          <>
-            <span className="flex items-center gap-1.5">
-              <i className="w-5 border-t-2 border-dashed border-negative" />
-              买入并持有
-              <strong>{valueLabel(passive[readIndex])}</strong>
-            </span>
-            {vsHold !== null && (
-              <span className="flex items-center gap-1.5">
-                较持有<strong className={color(vsHold)}>
-                  {signed(vsHold)}{percent ? " 个百分点" : " 元"}
-                </strong>
-              </span>
-            )}
-          </>
-        )}
         {symbol && (
-          <>
-            <span className="flex items-center gap-1.5">
-              <i className="size-2 rounded-sm bg-warning" />
-              {indexName}
-              <strong>{valueLabel(benchmarkValue)}</strong>
-            </span>
-            <span className="flex items-center gap-1.5">
-              {passive ? "较指数" : percent ? "收益差" : "权益差"}
-              <strong className={delta === null ? undefined : color(delta)}>
-                {delta === null
-                  ? "—"
-                  : signed(delta) + (percent ? " 个百分点" : " 元")}
-              </strong>
-            </span>
-          </>
+          <span className="flex items-center gap-2">
+            <i className="w-4 border-t-2 border-warning" />
+            {indexName}
+            {!research && <strong>{valueLabel(benchmarkValue)}</strong>}
+          </span>
         )}
+        {symbol && delta !== null && (!research || (hover === null && i !== n - 1)) && (
+          <span className="inline-flex gap-1 text-muted-foreground">
+            {percent ? "较指数" : "权益差"}
+            <strong className={color(delta)}>
+              {signed(delta)}{percent ? " 个百分点" : " 元"}
+            </strong>
+          </span>
+        )}
+        <div className="ml-auto flex items-center gap-2">
+          <Select value={unit} onValueChange={(u) => {
+            if (u === "%" || u === "元") setUnit(u);
+          }}>
+            <SelectTrigger size="sm" aria-label="权益图单位">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectGroup>
+                <SelectItem value="%">收益率</SelectItem>
+                <SelectItem value="元">金额</SelectItem>
+              </SelectGroup>
+            </SelectContent>
+          </Select>
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button variant="ghost" size="icon-sm" aria-label="对比指数" title="对比指数">
+                <Settings2 />
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end">
+              <DropdownMenuRadioGroup value={symbol || "none"} onValueChange={(value) => {
+                if (value === (symbol || "none")) return;
+                setQuotes(undefined);
+                setSymbol(value === "none" ? "" : value);
+              }}>
+                <DropdownMenuRadioItem value="sh000001">{shanghai}</DropdownMenuRadioItem>
+                <DropdownMenuRadioItem value="sh000300">{csi}</DropdownMenuRadioItem>
+                <DropdownMenuRadioItem value="none">不对比</DropdownMenuRadioItem>
+              </DropdownMenuRadioGroup>
+            </DropdownMenuContent>
+          </DropdownMenu>
+        </div>
       </div>
       <EquityPlot
         points={points}
         capital={capital}
         percent={percent}
         benchmark={symbol ? benchmark : undefined}
-        passive={passive}
         indexName={indexName}
         episode={research ? episode : undefined}
         focused={focused}
@@ -373,10 +301,7 @@ export function EquityReview({
           ) : (
             <Alert variant="warning" className="py-2">
               <AlertDescription className="flex items-center gap-3">
-                {status ||
-                  (symbol === "hold"
-                    ? "该日缺少买入并持有估值"
-                    : "该日缺少指数收盘价")}
+                {status || "该日缺少指数收盘价"}
                 {status && !frozen && (
                   <Button
                     variant="outline"
@@ -391,13 +316,18 @@ export function EquityReview({
           )}
         </CardContent>
       )}
-      <EquityReadout
-        point={selected}
-        pinned={i !== n - 1}
-        reset={() => setDay(n - 1)}
-      />
+      {(!research || i !== n - 1) && (
+        <EquityReadout
+          point={selected}
+          pinned={i !== n - 1}
+          reset={() => {
+            setFocused(false);
+            setDay(n - 1);
+          }}
+        />
+      )}
       {focused && (
-        <CardContent className="ddStages grid grid-cols-3 gap-3 text-sm [&_b]:my-1 [&_b]:block [&_b]:font-mono [&_span]:text-muted-foreground">
+        <CardContent className="ddStages grid grid-cols-2 @xl:grid-cols-4 gap-3 text-sm [&_b]:my-1 [&_b]:block [&_b]:font-mono [&_span]:text-muted-foreground">
           <div>
             <small>前高</small>
             <b>{points[from].date}</b>
@@ -409,6 +339,10 @@ export function EquityReview({
             <span>
               ¥{money(points[trough].value)} · 下行 {trough - from} 个交易日
             </span>
+          </div>
+          <div>
+            <small>峰谷损失 / 元</small>
+            <b>{money(episode.amount)}</b>
           </div>
           <div>
             <small>收复前高</small>

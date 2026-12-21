@@ -1,4 +1,4 @@
-import type { Draft, Point, Report } from "./types";
+import type { Draft, Report } from "./types";
 
 export type Stock = Draft["members"][number];
 export type StockPool = {
@@ -28,7 +28,6 @@ export type StockSummary = {
   trade_count: number;
   closed: number;
   fill_count: number;
-  hold_return: number;
   trend: number[];
   warning_count: number;
   insufficient_lot?: boolean;
@@ -40,7 +39,6 @@ export type StockRow = Stock & {
 export type BatchDetail = StockBatch & { items: StockRow[] };
 export type StockResult = {
   report: Report & { basis: NonNullable<Report["basis"]> };
-  hold: Point[];
 };
 
 export function uniqueStocks(stocks: Stock[]) {

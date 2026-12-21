@@ -124,7 +124,7 @@ fn cached_quotes(c: &rusqlite::Connection) -> Result<Vec<Bar>> {
             from: "2000-01-01".into(),
             through: end.to_string(),
             actions: Default::default(),
-            latest_ex_date: None,
+
             invalid_days: vec![],
             bars: bars.clone(),
         };
@@ -228,7 +228,7 @@ fn stock_batch_freezes_rules_recovers_and_only_retries_failed_rows() -> Result<(
     let original = get(&s, "510300")?;
     assert_eq!(original["report"]["portfolio"]["members"], json!([a]));
     assert_eq!(original["report"]["portfolio"]["capital"], draft["capital"]);
-    assert_eq!(original["hold"].as_array().unwrap().len(), bars.len());
+    assert!(original.get("hold").is_none());
     assert!(get(&s, "510500").is_err());
     let mut edited = pool.clone();
     edited["name"] = json!("编辑后");

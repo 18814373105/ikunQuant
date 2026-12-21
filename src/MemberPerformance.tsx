@@ -47,16 +47,16 @@ export function MemberPerformance({
 }: ReturnType<typeof useMemberPerformance> & { review?: (code: string) => void }) {
   return (
     <Card>
-      <PanelHead title="个股贡献">
+      <PanelHead title="成分贡献">
         <Badge variant="secondary">{list.length} 只标的</Badge>
       </PanelHead>
       <CardContent className="flex min-w-0 flex-col gap-3">
         <small>
-          个股收益率 = 总盈亏 ÷ 累计买入金额。总盈亏包含期末持仓浮盈亏，未买入显示「—」。
+          收益率按含浮盈亏的总盈亏除以累计买入金额计算。
         </small>
         <ScrollArea className="**:data-[slot=scroll-area-viewport]:max-h-128 **:data-[slot=table-container]:overflow-visible">
           <Sheet
-            label="个股贡献"
+            label="成分贡献"
             columns={[
               "标的",
               header("count", "买入次数"),

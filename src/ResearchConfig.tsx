@@ -36,7 +36,7 @@ import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import {
   AmountField,
   MemberFields,
-  useListedCodes,
+  useListedStocks,
   StrategyFields,
   validAmount,
 } from "./StrategyFields";
@@ -48,7 +48,6 @@ import {
   type ResearchDraft,
 } from "./types";
 import { allocationTotals } from "./allocation";
-import { BalanceMode } from "./BalanceFields";
 import { invoke } from "./api";
 import { uniqueStocks, type StockPool } from "./stockStudy";
 import { RequestError } from "./RequestError";
@@ -66,13 +65,12 @@ export function SelectMembers({
 }) {
   const [open, setOpen] = useState(false);
   const [selection, setSelection] = useState(members);
-  const [resolving, setResolving] = useState(false);
   const selectedCodes = new Set(selection.map((m) => m.code));
   const [pools, setPools] = useState<StockPool[]>([]);
   const [error, setError] = useState("");
   const [attempt, retry] = useState(0);
   const available = [...universe, ...pools.flatMap((p) => p.members)];
-  const listed = useListedCodes(open ? available : []);
+  const listed = useListedStocks(open ? available : []);
   useEffect(() => {
     if (!open) return;
     let active = true;
@@ -93,7 +91,6 @@ export function SelectMembers({
     <Dialog
       open={open}
       onOpenChange={(next) => {
-        if (resolving) return;
         if (next) setSelection(members);
         setOpen(next);
       }}
@@ -110,7 +107,6 @@ export function SelectMembers({
       </DialogTrigger>
       <DialogContent
         className="max-h-[92dvh] overflow-y-auto sm:max-w-xl"
-        showCloseButton={!resolving}
       >
         <DialogHeader>
           <DialogTitle>选择回测标的</DialogTitle>
@@ -126,11 +122,9 @@ export function SelectMembers({
           />
         )}
         <MemberFields
-          universe={available.filter((m) => listed.has(m.code))}
+          listed={listed}
           members={selection}
           change={setSelection}
-          pending={resolving ? "resolve" : null}
-          setResolving={setResolving}
         />
         <DialogFooter>
           {!!pools.length && (
@@ -139,7 +133,6 @@ export function SelectMembers({
                 <Button
                   variant="outline"
                   className="sm:mr-auto"
-                  disabled={resolving}
                 >
                   <FolderPlus data-icon="inline-start" />
                   从标的池添加
@@ -148,8 +141,10 @@ export function SelectMembers({
               <DropdownMenuContent align="start">
                 <DropdownMenuGroup>
                   {pools.map((p) => {
-                    const incoming = p.members.filter(
-                      (m) => listed.has(m.code) && !selectedCodes.has(m.code),
+                    const incoming = p.members.flatMap(({ code }) =>
+                      listed[code] && !selectedCodes.has(code)
+                        ? [{ code, name: listed[code] }]
+                        : [],
                     );
                     const added = incoming.length;
                     return (
@@ -180,12 +175,12 @@ export function SelectMembers({
             </DropdownMenu>
           )}
           <DialogClose asChild>
-            <Button variant="outline" disabled={resolving}>
+            <Button variant="outline">
               取消
             </Button>
           </DialogClose>
           <DialogClose asChild>
-            <Button disabled={resolving} onClick={() => change(selection)}>
+            <Button onClick={() => change(selection)}>
               确认选择 · {selection.length} 只
             </Button>
           </DialogClose>
@@ -209,9 +204,10 @@ export function YearOptions({
   return (
     <ToggleGroup
       type="single"
-      variant="outline"
+      size="sm"
+      variant={compact ? "outline" : "default"}
       aria-label="回测区间"
-      className={compact ? "w-full" : "w-fit"}
+      className={compact ? "w-full" : "w-fit rounded-lg bg-muted p-0.5"}
       disabled={disabled}
       value={String(years)}
       onValueChange={(value) => {
@@ -220,7 +216,7 @@ export function YearOptions({
     >
       {[1, 3, 5, 10].map((y) => (
         <ToggleGroupItem key={y} value={String(y)} className="flex-1">
-          {compact ? "" : "近 "}{y} 年
+          {y} 年
         </ToggleGroupItem>
       ))}
     </ToggleGroup>
@@ -291,19 +287,12 @@ export function ResearchConfig({
               }
             />
           </Field>
-          {balance && (
+          {balance ? (
             <AmountField
               label="初始资金"
               value={draft.capital}
               disabled={running}
               change={(capital) => configure({ ...draft, capital })}
-            />
-          )}
-          {balance ? (
-            <BalanceMode
-              draft={draft}
-              configure={configure}
-              disabled={running}
             />
           ) : (
             <StrategyFields

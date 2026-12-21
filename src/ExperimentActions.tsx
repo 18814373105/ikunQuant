@@ -4,7 +4,7 @@ import {
   ChartSpline,
   MoreHorizontal,
   Pencil,
-  Plus,
+  Columns2,
   Star,
   Trash2,
   X,
@@ -79,6 +79,8 @@ export function CompareAction({
     <>
       <Toggle
         variant="outline"
+        size="sm"
+        aria-label={checked ? "移出对比" : "加入对比"}
         pressed={checked}
         disabled={full}
         onPressedChange={(on) =>
@@ -92,13 +94,14 @@ export function CompareAction({
         {checked ? (
           <X data-icon="inline-start" />
         ) : (
-          <Plus data-icon="inline-start" />
+          <Columns2 data-icon="inline-start" />
         )}
-        {checked ? "移出对比" : full ? "对比已满" : "加入对比"}
+        {checked ? "移出对比" : full ? "对比已满" : "对比"}
       </Toggle>
       {selected.length > 0 && (
         <Button
           variant="outline"
+          size="sm"
           onClick={selected.length >= 2 ? open : records}
         >
           <ChartSpline data-icon="inline-start" />

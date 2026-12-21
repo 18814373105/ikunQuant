@@ -77,7 +77,7 @@ export function RoundHoldings({
               ? point.date +
                 " 收盘 · 实际现金 " +
                 money((100 * point.cash) / point.value) +
-                (portfolio.fixed_capital ? "% · 固定本金 · 初始现金 " : "% · 目标现金 ") +
+                "% · 目标现金 " +
                 allocationTotals(portfolio.allocations).cash +
                 "%"
               : historical
@@ -91,9 +91,8 @@ export function RoundHoldings({
             columns={[
               "标的 / 份额",
               "实际仓位",
-              ...(portfolio.fixed_capital ? ["占初始本金"] : []),
               "目标仓位",
-              "偏离 / 百分点",
+              "相对偏离 / %",
               "状态",
             ]}
           >
@@ -101,10 +100,7 @@ export function RoundHoldings({
               const order = orders.get(code);
               const allocation = portfolio.allocations[code];
               const actual = weights[code];
-              const ratio = portfolio.fixed_capital
-                ? (actual * point.value) / portfolio.capital
-                : actual;
-              const delta = ratio - allocation.target;
+              const delta = ((actual - allocation.target) * 100) / allocation.target;
               const triggered = order?.triggered && plan?.date === point.date;
               const pending = order?.status === "pending";
               const state = !plan
@@ -143,11 +139,10 @@ export function RoundHoldings({
                     </div>
                   </TableCell>
                   <TableCell>{money(actual)}%</TableCell>
-                  {portfolio.fixed_capital && <TableCell>{money(ratio)}%</TableCell>}
                   <TableCell>{money(allocation.target)}%</TableCell>
                   <TableCell>
                     {signed(Math.abs(delta) < 0.005 ? 0 : delta)}
-                    {allocation.threshold > 0 && (
+                    {allocation.threshold > 0 && !balance.archived_rules && (
                       <div className="text-muted-foreground">
                         阈值 ±{allocation.threshold}
                       </div>

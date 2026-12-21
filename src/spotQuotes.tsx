@@ -107,7 +107,7 @@ export function SpotPrice({ feed, code }: { feed: SpotFeed; code: string }) {
           {delayed && <Badge variant="warning">未更新</Badge>}
         </span>
       </TooltipTrigger>
-      <TooltipContent>腾讯行情 · 北京时间 {q.at}</TooltipContent>
+      <TooltipContent>同花顺扶摇 · 北京时间 {q.at}</TooltipContent>
     </Tooltip>
   );
 }

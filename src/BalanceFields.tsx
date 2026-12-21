@@ -26,8 +26,6 @@ import {
   FieldDescription,
   FieldError,
   FieldGroup,
-  FieldLegend,
-  FieldSet,
 } from "@/components/ui/field";
 import {
   InputGroup,
@@ -44,12 +42,6 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import {
-  Tooltip,
-  TooltipContent,
-  TooltipTrigger,
-} from "@/components/ui/tooltip";
-import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
-import {
   allocationsFor,
   allocationTotals,
   distribute,
@@ -57,7 +49,7 @@ import {
   validPercent,
   validThreshold,
 } from "./allocation";
-import { balanceModes, money, weightBasis, type BalanceDraft } from "./types";
+import { money, type BalanceDraft } from "./types";
 
 function PercentField({
   value,
@@ -128,7 +120,7 @@ function Totals({
           <Badge variant="destructive">超出 {-cash}%</Badge>
         ) : (
           <div className="flex flex-wrap items-center gap-x-2">
-            初始现金 <strong className="font-semibold">{cash}%</strong>
+            目标现金 <strong className="font-semibold">{cash}%</strong>
             {amount(cash)}
           </div>
         )}
@@ -152,7 +144,7 @@ function AllocationEditor({ draft, change }: EditWeights) {
       <DialogHeader>
         <DialogTitle>仓位与偏离阈值</DialogTitle>
         <DialogDescription>
-          偏离留空或填 0 的标的只参与首次建仓。
+          按当前总权益计算仓位，触发调仓后按目标仓位分配。
         </DialogDescription>
       </DialogHeader>
       <WeightFields draft={{ ...draft, allocations: values }} change={set} />
@@ -179,13 +171,16 @@ function WeightFields({
 }: EditWeights & { remove?: (code: string) => void }) {
   const { members, allocations: values } = draft;
   const { cash, incomplete } = allocationTotals(values);
-  const [uniform, setUniform] = useState("5");
+  const [uniform, setUniform] = useState("");
   function edit(code: string, field: "target" | "threshold", value: string) {
     change({ ...values, [code]: { ...values[code], [field]: Number(value) } });
   }
   return (
     <>
       <Totals allocations={values} capital={draft.capital} />
+      <FieldDescription>
+        偏离按目标仓位的百分比计算。留空或填 0 仅建仓。
+      </FieldDescription>
       <FieldGroup className="flex-row flex-wrap items-center gap-2">
         <Button
           variant="outline"
@@ -200,11 +195,11 @@ function WeightFields({
           label="统一偏离值"
           value={uniform}
           change={setUniform}
-          unit="百分点"
+          unit="%"
         />
         <Button
           variant="outline"
-          disabled={!validThreshold(Number(uniform))}
+          disabled={!uniform || !validThreshold(Number(uniform))}
           size="sm"
           onClick={() =>
             change(
@@ -230,7 +225,7 @@ function WeightFields({
             <TableRow className="bg-muted/50">
               <TableHead>标的</TableHead>
               <TableHead className="w-25 text-center">目标仓位 (%)</TableHead>
-              <TableHead className="w-28 text-center">偏离 (百分点)</TableHead>
+              <TableHead className="w-28 text-center">相对偏离 (%)</TableHead>
               {remove && (
                 <TableHead className="w-29 @max-[660px]/alloc:hidden text-right">
                   目标金额 / 元
@@ -247,16 +242,17 @@ function WeightFields({
             </TableRow>
           </TableHeader>
           <TableBody>
-            {members.map(({ code, name }) => (
-              <TableRow key={code}>
+            {members.map(({ code, name }) => {
+              const trigger = limits(values[code]);
+              return <TableRow key={code}>
                 <TableCell>
                   <div title={name} className="truncate font-medium">
                     {name}
                   </div>
                   <small>{code}</small>
-                  {limits(values[code], draft.fixed_capital) !== "—" && (
+                  {trigger !== "—" && (
                     <small className="hidden whitespace-normal @max-[565px]/alloc:block">
-                      {limits(values[code], draft.fixed_capital)}
+                      {trigger}
                     </small>
                   )}
                 </TableCell>
@@ -270,7 +266,7 @@ function WeightFields({
                 <TableCell className="**:data-[slot=field]:mx-auto">
                   <PercentField
                     threshold
-                    label={name + " " + code + " 允许偏离"}
+                    label={name + " " + code + " 相对偏离百分比"}
                     value={String(values[code].threshold || "")}
                     change={(v) => edit(code, "threshold", v)}
                   />
@@ -283,7 +279,7 @@ function WeightFields({
                   </TableCell>
                 )}
                 <TableCell className="text-right whitespace-normal @max-[565px]/alloc:hidden">
-                  {limits(values[code], draft.fixed_capital)}
+                  {trigger}
                 </TableCell>
                 {remove && (
                   <TableCell>
@@ -297,8 +293,8 @@ function WeightFields({
                     </Button>
                   </TableCell>
                 )}
-              </TableRow>
-            ))}
+              </TableRow>;
+            })}
           </TableBody>
         </Table>
       </div>
@@ -330,107 +326,36 @@ export function BalanceFields({
 }) {
   const { incomplete } = allocationTotals(draft.allocations);
   return (
-    <>
-      <FieldGroup className="gap-2">
-        {!!draft.members.length && <Totals allocations={draft.allocations} />}
-        <Dialog
-          onOpenChange={(open) => {
-            if (open) toast.dismiss();
-          }}
-        >
-          <DialogTrigger asChild>
-            <Button
-              variant="outline"
-              disabled={disabled || draft.members.length < 2}
-            >
-              <SlidersHorizontal data-icon="inline-start" />
-              配置仓位与偏离阈值
-              {!!incomplete && (
-                <Badge variant="secondary">{incomplete} 待填</Badge>
-              )}
-            </Button>
-          </DialogTrigger>
-          <DialogContent className="@container/alloc flex max-h-[92dvh] flex-col gap-5 sm:max-w-3xl">
-            <AllocationEditor
-              draft={draft}
-              change={(allocations) => configure({ ...draft, allocations })}
-            />
-          </DialogContent>
-        </Dialog>
-      </FieldGroup>
-      <BalanceMode draft={draft} configure={configure} disabled={disabled} />
-    </>
+    <FieldGroup className="gap-2">
+      {!!draft.members.length && <Totals allocations={draft.allocations} />}
+      <Dialog
+        onOpenChange={(open) => {
+          if (open) toast.dismiss();
+        }}
+      >
+        <DialogTrigger asChild>
+          <Button
+            variant="outline"
+            disabled={disabled || draft.members.length < 2}
+          >
+            <SlidersHorizontal data-icon="inline-start" />
+            配置仓位与偏离阈值
+            {!!incomplete && (
+              <Badge variant="secondary">{incomplete} 待填</Badge>
+            )}
+          </Button>
+        </DialogTrigger>
+        <DialogContent className="@container/alloc flex max-h-[92dvh] flex-col gap-5 sm:max-w-3xl">
+          <AllocationEditor
+            draft={draft}
+            change={(allocations) => configure({ ...draft, allocations })}
+          />
+        </DialogContent>
+      </Dialog>
+    </FieldGroup>
   );
 }
-export function BalanceMode({
-  draft,
-  configure,
-  disabled,
-}: {
-  draft: BalanceDraft;
-  configure: (draft: BalanceDraft) => void;
-  disabled: boolean;
-}) {
-  return (
-    <>
-      <FieldSet className="gap-2">
-        <FieldLegend variant="label">仓位计算基准</FieldLegend>
-        <ToggleGroup
-          type="single"
-          variant="outline"
-          size="sm"
-          className="w-full"
-          aria-label="仓位计算基准"
-          disabled={disabled}
-          value={draft.fixed_capital ? "initial" : "equity"}
-          onValueChange={(value) => {
-            if (value) configure({ ...draft, fixed_capital: value === "initial" });
-          }}
-        >
-          <ToggleGroupItem className="flex-1 px-1" value="equity">
-            {weightBasis(false)}
-          </ToggleGroupItem>
-          <ToggleGroupItem className="flex-1 px-1" value="initial">
-            {weightBasis(true)}
-          </ToggleGroupItem>
-        </ToggleGroup>
-        <FieldDescription>
-          {draft.fixed_capital
-            ? "目标和偏离按本金计算，余款留作现金，买入不超过可用资金。"
-            : "目标和偏离按当前总权益计算，盈亏会影响下次调仓金额。"}
-        </FieldDescription>
-      </FieldSet>
-      <FieldSet className="gap-2">
-        <FieldLegend variant="label">再平衡方式</FieldLegend>
-        <ToggleGroup
-          variant="outline"
-          type="single"
-          className="w-full"
-          value={draft.mode}
-          disabled={disabled}
-          aria-label="再平衡方式"
-          onValueChange={(mode) => {
-            if (mode === "half" || mode === "full") configure({ ...draft, mode });
-          }}
-        >
-          {(["full", "half"] as const).map((mode) => (
-            <Tooltip key={mode}>
-              <TooltipTrigger asChild>
-                <ToggleGroupItem className="flex-1" value={mode}>
-                  {balanceModes[mode]}
-                </ToggleGroupItem>
-              </TooltipTrigger>
-              <TooltipContent>
-                目标 10%，当前 15% → 计划调至 {mode === "full" ? "10%" : "12.5%"}
-                。收盘触发，下一可交易日开盘先卖后买。
-              </TooltipContent>
-            </Tooltip>
-          ))}
-        </ToggleGroup>
-      </FieldSet>
-    </>
-  );
-}
+
 export function AllocationPanel({
   draft,
   configure,

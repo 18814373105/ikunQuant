@@ -64,6 +64,7 @@ import {
   AmountField,
   BuyFilters,
   GivebackField,
+  useStockSearch,
   validAmount,
 } from "./StrategyFields";
 import { SelectionPopover } from "./SelectionPopover";
@@ -141,6 +142,11 @@ export function StockResearch({
   const valid = validAmount(rules.capital) && validAmount(rules.cap);
   const processing = !!batch && batch.completed < batch.total;
   const members = archive ? (current?.items ?? []) : pool.members;
+  const lookup = archive ? "" : query.trim();
+  const matches = useStockSearch(lookup);
+  const existing = new Set(members.map((m) => m.code));
+  const additions = matches?.rows.filter((m) => !existing.has(m.code));
+  const destination = pool.id ? pool : direct;
   const rows = useMemo<PoolRow[]>(() => {
     const byCode = new Map(current?.items.map((item) => [item.code, item]));
     return members.map(({ code, name }) => ({
@@ -387,7 +393,8 @@ export function StockResearch({
                     aria-label="搜索标的"
                     value={query}
                     onChange={(e) => search(e.target.value)}
-                    placeholder="搜索名称或代码"
+                    maxLength={40}
+                    placeholder={archive ? "筛选历史标的" : "同花顺 · 搜索名称或代码"}
                   />
                   <InputGroupAddon>
                     <Search />
@@ -405,6 +412,33 @@ export function StockResearch({
                   )}
                 </InputGroup>
               </div>
+              {lookup && (
+                <div className="col-span-full mt-3" aria-live="polite">
+                  {!matches ? (
+                    <small>正在搜索同花顺…</small>
+                  ) : matches.error ? (
+                    <RequestError title="同花顺搜索失败" error={matches.error} />
+                  ) : additions?.length ? (
+                    <div className="flex max-h-28 flex-wrap items-center gap-2 overflow-y-auto">
+                      <small>同花顺 · 可添加</small>
+                      {additions.map((stock) => (
+                        <PoolEditor
+                          key={stock.code}
+                          {...editor}
+                          pool={{ ...destination, members: [stock, ...destination.members] }}
+                        >
+                          <Button size="sm" variant="outline" disabled={loading}>
+                            <Plus data-icon="inline-start" />
+                            {stock.name} <small>{stock.code}</small>
+                          </Button>
+                        </PoolEditor>
+                      ))}
+                    </div>
+                  ) : (
+                    <small>{matches.rows.length ? "同花顺匹配结果已在当前标的池中" : "同花顺未找到匹配的沪深股票或 ETF"}</small>
+                  )}
+                </div>
+              )}
             </CardHeader>
             <Separator />
             <CardContent className="flex min-w-0 flex-col gap-4 px-5">
@@ -537,7 +571,7 @@ export function StockResearch({
                   />
                 )
               ) : !members.length ? (
-                <Empty>
+                !lookup && <Empty>
                   <EmptyHeader>
                     <EmptyTitle>暂无标的</EmptyTitle>
                   </EmptyHeader>

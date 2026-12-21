@@ -221,7 +221,7 @@ mod tests {
         let c = store::db(&path)?;
         assert_eq!(
             c.query_row("PRAGMA user_version", [], |r| r.get::<_, u32>(0))?,
-            9
+            11
         );
         let old_rounds = list(&c, 2)?;
         assert_eq!(old_rounds.len(), 2);

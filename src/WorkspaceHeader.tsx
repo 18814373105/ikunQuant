@@ -97,7 +97,7 @@ export function WorkspaceHeader({
   navigate: (view: Workspace) => void;
   inspect: (id: number, code?: string) => void;
 }) {
-  const { isMobile } = useSidebar();
+  const { isMobile, open } = useSidebar();
   const [searching, show] = useState(false);
   const showPortfolios = useDeferredValue(searching);
   const [notifications, notify] = useState(false);
@@ -169,15 +169,8 @@ export function WorkspaceHeader({
         }}
       />
       <Titlebar>
-        {isMobile && (
-          <>
-            <SidebarToggle label="展开侧栏" />
-            <Separator
-              orientation="vertical"
-              className="data-[orientation=vertical]:h-4"
-            />
-          </>
-        )}
+        <SidebarToggle label={!isMobile && open ? "收起侧栏" : "展开侧栏"} />
+        <Separator orientation="vertical" className="data-[orientation=vertical]:h-4" />
         <Breadcrumb>
           <BreadcrumbList>
             {page === "ledger" && (

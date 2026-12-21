@@ -19,7 +19,7 @@ import {
 function fresh(strategy: Strategy = "reversal"): ResearchDraft {
   if (strategy === "reversal") return toDraft(blank());
   const { name, capital } = blank();
-  return { name, capital, members: [], allocations: {}, mode: "full" };
+  return { name, capital, members: [], allocations: {} };
 }
 
 type Study = {
@@ -98,8 +98,6 @@ export function useResearch(show: (page: "research" | "experiment") => void) {
         previous && "allocations" in previous ? previous : undefined;
       configure({
         ...common,
-        mode: saved?.mode ?? "full",
-        fixed_capital: saved?.fixed_capital,
         allocations: allocationsFor(members, saved?.allocations ?? {}),
       });
     }
@@ -109,7 +107,9 @@ export function useResearch(show: (page: "research" | "experiment") => void) {
     if (reuse && experiment && sameDraft(draft, experiment.report.portfolio)) {
       const cached = [experiment, ...(study.otherPeriods ?? [])].find(
         ({ report, version }) =>
-          version === EXPERIMENT_VERSION && report.portfolio.years === years,
+          version === EXPERIMENT_VERSION &&
+          report.portfolio.years === years &&
+          !("balance" in report && report.balance.archived_rules),
       );
       if (cached) {
         setStudy(showResult(study, cached));
